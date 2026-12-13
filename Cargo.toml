@@ -3,6 +3,7 @@ name = "ardulog"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
+license = "MIT"
 description = "Download, browse and view ArduPilot (Copter/Plane) DataFlash logs"
 
 [lib]

@@ -96,3 +96,7 @@ python3 scripts/crosscheck.py flight.bin    # compares every field with pymavlin
 The banner and icon art were generated with ChatGPT.
 
 ArduLog is an independent project and is not affiliated with ArduPilot.
+
+## License
+
+[MIT](LICENSE)
