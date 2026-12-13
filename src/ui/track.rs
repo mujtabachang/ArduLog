@@ -147,7 +147,7 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, tiles: &mut TileStore, map: &
 
     let painter = ui.painter_at(rect);
     let scene = Scene { view, painter: &painter, three_d: t.three_d, scale: t.height_scale, ink: ui.visuals().text_color(), dark, map: *map };
-    painter.rect_filled(rect, 0.0, if t.three_d && dark { Color32::from_rgb(24, 30, 40) } else if t.three_d { Color32::from_rgb(222, 234, 246) } else { ui.visuals().extreme_bg_color });
+    painter.rect_filled(rect, 0.0, if t.three_d && dark { Color32::from_rgb(9, 15, 28) } else if t.three_d { Color32::from_rgb(222, 234, 246) } else { ui.visuals().extreme_bg_color });
     if *map == MapStyle::Offline {
         tiles.update(ui.ctx(), *map, &[]);
         scene.ground_grid(&cam, rect);

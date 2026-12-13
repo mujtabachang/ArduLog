@@ -218,16 +218,23 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(8.0);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let icon = theme::icon(ui.ctx());
+            ui.add(egui::Image::new(&icon).fit_to_exact_size(egui::vec2(38.0, 38.0)));
+            ui.label(RichText::new("ArduLog").size(19.0).strong());
+        });
+        ui.add_space(6.0);
         let label = if self.vehicle.connected() { "Flight controller  ●" } else { "Flight controller" };
         let wide = |ui: &egui::Ui| egui::vec2(ui.available_width(), 30.0);
         if ui.add_sized(wide(ui), egui::Button::selectable(self.show_vehicle, label)).clicked() {
             self.show_vehicle = true;
         }
-        if ui.add_enabled(!self.picking, egui::Button::new("Open a log file…").min_size(wide(ui))).clicked() {
+        let open_button = egui::Button::new("Open a log file…");
+        if ui.add_enabled_ui(!self.picking, |ui| ui.add_sized(wide(ui), open_button)).inner.clicked() {
             self.pick_file();
         }
-        ui.separator();
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Library").strong());
             if self.scanning {
@@ -273,14 +280,20 @@ impl App {
                     let label = format!("{title}, {}", e.name());
                     row.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, current, &label));
                     if current {
-                        ui.painter().rect_filled(rect, 5.0, ui.visuals().selection.bg_fill);
+                        ui.painter().rect_filled(rect, 8.0, ui.visuals().selection.bg_fill);
                     } else if row.hovered() {
-                        ui.painter().rect_filled(rect, 5.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                        ui.painter().rect_filled(rect, 8.0, ui.visuals().faint_bg_color);
                     }
-                    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(8.0, 5.0))));
-                    inner.spacing_mut().item_spacing.y = 2.0;
+                    // Painted rather than added as labels, so the row is a single thing to click.
+                    let inner = rect.shrink2(egui::vec2(10.0, 6.0));
+                    let mut at = inner.min;
                     for text in [RichText::new(title).strong(), RichText::new(detail).small(), RichText::new(e.name()).small().weak()] {
-                        inner.add(egui::Label::new(text).selectable(false).sense(egui::Sense::empty()).truncate());
+                        let text = egui::WidgetText::from(text);
+                        let wrap = Some(egui::TextWrapMode::Truncate);
+                        let line = text.into_galley(ui, wrap, inner.width(), egui::TextStyle::Body);
+                        let height = line.size().y;
+                        ui.painter().galley(at, line, ui.visuals().text_color());
+                        at.y += height + 1.0;
                     }
                     let hover = match &e.summary {
                         Ok(_) => e.path.display().to_string(),
@@ -299,6 +312,25 @@ impl App {
                 self.open(path);
             }
         }
+    }
+
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        let size = ui.available_size();
+        let height = (size.y - 190.0).min(size.x * 0.56).clamp(170.0, 520.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(size.x, height), egui::Sense::hover());
+        // The art is empty on the left; in a narrow window the text needs more of it, so dim the rest.
+        theme::hero(ui, rect, 0.45, if size.x < 800.0 { 125 } else { 255 });
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(26.0)));
+        inner.label(RichText::new("Your flight, replayed.").size(if size.x < 600.0 { 24.0 } else { 32.0 }).color(theme::ON_ART));
+        inner.label(RichText::new("See what happened, when, and where.").size(15.0).color(theme::ON_ART_WEAK));
+        inner.add_space(10.0);
+        let open = theme::primary("Open a log file…");
+        if inner.add_enabled_ui(!self.picking, |ui| ui.add_sized([150.0, 34.0], open)).inner.clicked() {
+            self.pick_file();
+        }
+        inner.add_space(2.0);
+        inner.label(RichText::new("or drop a .bin file here").small().color(theme::ON_ART_WEAK));
+        ui.add_space(8.0);
     }
 
     fn document(&mut self, ui: &mut egui::Ui) {
@@ -378,7 +410,8 @@ impl eframe::App for App {
             self.pick_file();
         }
 
-        egui::Panel::left("sidebar").default_size(230.0).size_range(170.0..=380.0).show(ui, |ui| self.sidebar(ui));
+        let side = egui::Frame::side_top_panel(ui.style()).fill(theme::sidebar_fill(ui));
+        egui::Panel::left("sidebar").frame(side).default_size(230.0).size_range(170.0..=380.0).show(ui, |ui| self.sidebar(ui));
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(e) = self.error.clone() {
                 ui.horizontal_wrapped(|ui| {
@@ -396,6 +429,9 @@ impl eframe::App for App {
                 });
             }
             if self.show_vehicle || self.doc.is_none() {
+                if !self.vehicle.connected() {
+                    self.welcome(ui);
+                }
                 let library = self.library.as_deref().unwrap_or_default();
                 if let Some(path) = self.vehicle.show(ui, library, &self.settings.folder) {
                     self.open(path);

@@ -1,21 +1,17 @@
 <div align="center">
 
-<img src="assets/icon.png" width="128" alt="ArduLog icon">
+<img src="docs/banner.jpg" width="100%" alt="ArduLog. Your flight, replayed. A quadcopter trailing a glowing flight path.">
 
-# ArduLog
-
-**Your flight, replayed.**
-
-Pull logs off your ArduPilot flight controller, fly them again in 3D, and find out what went wrong.
+**Pull logs off your ArduPilot flight controller, fly them again in 3D, and find out what went wrong.**
 
 Rust · Copter and Plane · Works offline
-
-<img src="docs/track-3d.jpg" width="900" alt="A flight replayed in 3D, coloured by flight mode, with errors marked along the track">
 
 </div>
 
 Something twitched at 3:39 and the quad came home on its own. Was it the radio, the GPS or the battery?
 ArduLog reads the `.bin` log and tells you in plain English, then shows you the moment on a chart and in the air.
+
+<img src="docs/track-3d.jpg" width="100%" alt="A flight replayed in 3D, coloured by flight mode, with errors marked along the track">
 
 ## What it does
 
@@ -89,5 +85,7 @@ The map services have their own usage terms. Check them before you distribute a 
 cargo test
 python3 scripts/crosscheck.py flight.bin    # compares every field with pymavlink
 ```
+
+The banner and icon art were generated with ChatGPT.
 
 ArduLog is an independent project and is not affiliated with ArduPilot.

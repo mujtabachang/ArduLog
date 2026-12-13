@@ -80,7 +80,7 @@ fn tiles(ui: &mut egui::Ui, items: &[(String, String, String)]) {
         let (rect, _) = ui.allocate_exact_size(vec2(width, 82.0), Sense::hover());
         for (i, (label, value, note)) in row.iter().enumerate() {
             let cell = egui::Rect::from_min_size(rect.min + vec2(i as f32 * (each + GAP), 0.0), vec2(each, rect.height()));
-            ui.painter().rect_filled(cell, 6.0, ui.visuals().faint_bg_color);
+            ui.painter().rect(cell, 10.0, ui.visuals().faint_bg_color, theme::border(ui), egui::StrokeKind::Inside);
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(cell.shrink2(vec2(PAD, 9.0))));
             inner.spacing_mut().item_spacing.y = 2.0;
             inner.add(egui::Label::new(RichText::new(label).weak()).truncate());
@@ -95,15 +95,19 @@ pub fn overview(ui: &mut egui::Ui, doc: &mut Document) {
     let s = &a.summary;
     let mut go = None;
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        ui.heading(if s.firmware.is_empty() { s.vehicle.name().to_string() } else { s.firmware.clone() });
         let mut about = vec![date_text(s.start_utc), size_text(log.size() as u64)];
         about.extend([&s.board, &s.frame].into_iter().filter(|x| !x.is_empty()).cloned());
-        ui.weak(about.join("   ·   "));
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 104.0), Sense::hover());
+        theme::hero(ui, rect, 0.36, if rect.width() < 700.0 { 110 } else { 215 });
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(18.0, 24.0))));
+        let name = if s.firmware.is_empty() { s.vehicle.name() } else { &s.firmware };
+        inner.add(egui::Label::new(RichText::new(name).size(22.0).color(theme::ON_ART)).truncate());
+        inner.add(egui::Label::new(RichText::new(about.join("   ·   ")).color(theme::ON_ART_WEAK)).truncate());
         ui.add_space(8.0);
         let mut items: Vec<(String, String, String)> = Vec::new();
         let mut tile = |label: &str, value: String, note: &str| items.push((label.into(), value, note.into()));
         tile("Duration", clock(s.duration), "minutes : seconds");
-        let armed_note = if s.armed_inferred { "inferred: logs only while armed" } else { "from arming records" };
+        let armed_note = if s.armed_inferred { "inferred from settings" } else { "from arming records" };
         tile("Armed", if a.armed.is_empty() { "None".into() } else { clock(s.armed) }, armed_note);
         for b in &s.batteries {
             let name = if s.batteries.len() > 1 { format!("Battery {}", b.instance + 1) } else { "Battery".into() };

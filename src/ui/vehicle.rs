@@ -134,7 +134,10 @@ impl VehicleView {
         ui.add_space(4.0);
         ui.heading("Flight controller");
         ui.add_space(4.0);
-        self.connection(ui);
+        theme::card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            self.connection(ui);
+        });
         if let Some(m) = &self.message {
             ui.add_space(4.0);
             ui.colored_label(theme::critical(), format!("✖ {m}"));
@@ -142,8 +145,7 @@ impl VehicleView {
         if !self.connected() {
             return None;
         }
-        ui.add_space(8.0);
-        ui.separator();
+        ui.add_space(10.0);
         self.log_list(ui, library, folder)
     }
 
@@ -173,7 +175,7 @@ impl VehicleView {
                                 ui.selectable_value(&mut self.port, Some(p.name.clone()), &p.label);
                             }
                         });
-                    if ui.button("Connect").clicked() {
+                    if ui.add(theme::primary("Connect")).clicked() {
                         self.message = None;
                         self.notice = None;
                         self.send(Command::Connect(self.port.clone()));
