@@ -2,6 +2,8 @@
 # Builds dist/ArduLog.app for the Mac this runs on.
 set -eu
 cd "$(dirname "$0")/.."
+# Keep this computer's folder names out of the program.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=."
 cargo build --release --bin ardulog
 APP=dist/ArduLog.app
 rm -rf "$APP"

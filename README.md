@@ -27,13 +27,20 @@ ArduLog reads the `.bin` log and tells you in plain English, then shows you the 
 
 ## Get started
 
-You need [Rust](https://rustup.rs) 1.92 or newer. On a Mac, build the app:
+**Mac with Apple silicon:** download the zip from the
+[latest release](https://github.com/mujtabachang/ArduLog/releases/latest), unzip it, and drag *ArduLog* into
+Applications.
+
+The app is not notarized by Apple, so macOS blocks it the first time. Try to open it once, then go to
+*System Settings → Privacy & Security* and click *Open Anyway*.
+
+### Build it yourself
+
+You need [Rust](https://rustup.rs) 1.92 or newer. On a Mac this makes `dist/ArduLog.app`:
 
 ```sh
 scripts/make_app.sh
 ```
-
-Then double-click `dist/ArduLog.app`, or drag it into Applications.
 
 On other systems, run it directly. It should work, but only macOS has been tested.
 
