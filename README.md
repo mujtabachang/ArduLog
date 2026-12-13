@@ -27,12 +27,22 @@ ArduLog reads the `.bin` log and tells you in plain English, then shows you the 
 
 ## Get started
 
-**Mac with Apple silicon:** download the zip from the
-[latest release](https://github.com/mujtabachang/ArduLog/releases/latest), unzip it, and drag *ArduLog* into
-Applications.
+Get the file for your system from the [latest release](https://github.com/mujtabachang/ArduLog/releases/latest).
 
-The app is not notarized by Apple, so macOS blocks it the first time. Try to open it once, then go to
-*System Settings → Privacy & Security* and click *Open Anyway*.
+| System | File | First start |
+| --- | --- | --- |
+| Windows 10 or 11 | `windows-x86_64.zip` | Unzip and open *ArduLog.exe*. If SmartScreen appears, click *More info*, then *Run anyway*. |
+| Linux (64-bit Intel or AMD) | `linux-x86_64.tar.gz` | Unpack and run `./ardulog`. Needs Ubuntu 22.04, Debian 12 or something as recent. |
+| Mac with Apple silicon | `macos-arm64.zip` | Unzip and drag *ArduLog* into Applications. Open it once, then click *Open Anyway* in *System Settings → Privacy & Security*. |
+
+The warnings appear because the app is not signed with a paid Microsoft or Apple certificate.
+
+On Linux, opening a USB port usually needs membership of the `dialout` group (`uucp` on Arch). Run this once, then sign
+out and in again:
+
+```sh
+sudo usermod -aG dialout $USER
+```
 
 ### Build it yourself
 
@@ -42,7 +52,7 @@ You need [Rust](https://rustup.rs) 1.92 or newer. On a Mac this makes `dist/Ardu
 scripts/make_app.sh
 ```
 
-On other systems, run it directly. It should work, but only macOS has been tested.
+On Windows and Linux, run it directly. Ubuntu and Debian first need `sudo apt install libudev-dev pkg-config`.
 
 ```sh
 cargo run --release
@@ -50,7 +60,7 @@ cargo run --release
 
 ### Open a log
 
-Use *Open a log file…*, press ⌘O, or drop a `.bin` file on the window.
+Use *Open a log file…*, press Ctrl+O (⌘O on a Mac), or drop a `.bin` file on the window.
 
 ### Download from a flight controller
 
@@ -84,6 +94,8 @@ The map services have their own usage terms. Check them before you distribute a 
 
 - *Unknown date* means there was no GPS time.
 - If a log has no arming records and `LOG_DISARMED` is 0, the whole log counts as armed time, marked *inferred*.
+- Downloading from a flight controller has been tested on a Mac only. On Windows and Linux the app is built, tested and
+  started automatically, but not yet with a real flight controller.
 - In 3D the ground is flat at home height, so hills are not drawn.
 
 ## Development
