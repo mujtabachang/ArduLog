@@ -1,0 +1,36 @@
+[package]
+name = "ardulog"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Download, browse and view ArduPilot (Copter/Plane) DataFlash logs"
+
+[lib]
+name = "ardulog"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ardulog"
+path = "src/main.rs"
+
+# egui is pinned to the newest line that builds with Rust 1.92.
+[dependencies]
+eframe = "0.35"
+egui_plot = "0.36"
+egui_extras = "0.35"
+rfd = "0.18"
+serialport = "4.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+pollster = "0.4"
+ureq = "3.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = true
