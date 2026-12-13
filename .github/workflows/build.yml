@@ -1,0 +1,127 @@
+# Builds and tests ArduLog on each system and starts it once to check that its window opens.
+# Pushing a tag such as v0.1.1 also prepares a draft release with the downloads.
+name: Build
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x86_64 }
+          # The oldest available system, so the program runs on as many Linux versions as possible.
+          - { os: ubuntu-22.04, name: linux-x86_64 }
+          - { os: macos-latest, name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev pkg-config xvfb imagemagick mesa-vulkan-drivers libgl1-mesa-dri \
+            libegl1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2
+
+      - run: rustup update stable --no-self-update && rustup default stable
+
+      - run: cargo test --locked
+
+      - name: Build and package
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          NAME="ArduLog-$VERSION-${{ matrix.name }}"
+          mkdir -p out
+          case "$RUNNER_OS" in
+            Windows)
+              # Built in, so nobody has to install the Visual C++ runtime.
+              export RUSTFLAGS="-C target-feature=+crt-static"
+              cargo build --release --locked --bin ardulog
+              mkdir "$NAME"
+              cp target/release/ardulog.exe "$NAME/ArduLog.exe"
+              cp LICENSE "$NAME/LICENSE.txt"
+              7z a "out/$NAME.zip" "$NAME"
+              ;;
+            Linux)
+              cargo build --release --locked --bin ardulog
+              mkdir "$NAME"
+              cp target/release/ardulog LICENSE assets/icon.png "$NAME/"
+              tar czf "out/$NAME.tar.gz" "$NAME"
+              ;;
+            macOS)
+              scripts/make_app.sh
+              ditto -c -k --norsrc --noextattr --keepParent dist/ArduLog.app "out/$NAME.zip"
+              ;;
+          esac
+          ls -l out
+
+      - name: Start it on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem -Recurse -Filter ArduLog.exe -Path ArduLog-* | Select-Object -First 1).FullName
+          $p = Start-Process $exe -PassThru
+          Start-Sleep 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $image = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $image.Save("$PWD\window.png")
+          $p.Refresh()
+          if ($p.HasExited) { throw "ArduLog closed by itself with code $($p.ExitCode)" }
+          "Window title: $($p.MainWindowTitle)"
+          if ($p.MainWindowTitle -notlike "*ArduLog*") { throw "No window opened" }
+          $p.Kill()
+
+      - name: Start it on Linux
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s "-screen 0 1400x900x24" bash -c '
+            ArduLog-*/ardulog & pid=$!
+            sleep 15
+            import -window root window.png
+            kill $pid'
+          ldd ArduLog-*/ardulog
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            out/*
+            window.png
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+      - name: Prepare a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir upload
+          find files -name 'ArduLog-*' -type f -exec cp {} upload/ ';'
+          cd upload
+          sha256sum * > SHA256SUMS.txt
+          gh release create "$TAG" * --draft --title "ArduLog ${TAG#v}" --notes "Draft"

@@ -24,6 +24,8 @@ full.paste(art, (100, 100))
 full.save(root / "assets/icon.png", optimize=True)
 art.resize((128, 128), Image.LANCZOS).save(root / "assets/icon-small.png", optimize=True)
 
+art.resize((256, 256), Image.LANCZOS).save(root / "assets/icon.ico")  # Windows; holds all sizes up to 256
+
 strip = banner.crop((0, 190, 1536, 830))
 d = ImageDraw.Draw(strip)
 d.text((64, 70), "ArduLog", font=ImageFont.truetype(sys.argv[3], 96), fill="#f2f6fd")

@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 const ARMED_MESSAGE: &str = "The vehicle is armed. Disarm it before downloading logs.";
 /// Logs recorded without GPS time are dated 1980; nothing real is older than this (2010-01-01).
 const EARLIEST_REAL_DATE: u32 = 1_262_304_000;
+/// USB ids ArduPilot uses by default. Windows does not report the name the board gives itself.
+const ARDUPILOT_USB: [(u16, u16); 2] = [(0x1209, 0x5740), (0x1209, 0x5741)];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Port {
@@ -32,15 +34,21 @@ pub fn list_ports() -> Vec<Port> {
         .filter(|p| !p.port_name.starts_with("/dev/tty."))
         .filter(|p| !["Bluetooth-Incoming", "debug-console"].iter().any(|s| p.port_name.contains(s)))
         .map(|p| {
-            let (mut label, mut text, mut usb) = (String::new(), String::new(), false);
+            let (mut label, mut text, mut usb, mut known) = (String::new(), String::new(), false, false);
             if let SerialPortType::UsbPort(u) = &p.port_type {
                 usb = true;
+                known = ARDUPILOT_USB.contains(&(u.vid, u.pid));
                 label = u.product.clone().unwrap_or_default();
                 text = format!("{label} {}", u.manufacturer.clone().unwrap_or_default()).to_lowercase();
             }
             let short = p.port_name.trim_start_matches("/dev/").to_string();
-            let label = if label.is_empty() { short } else { format!("{label} ({short})") };
-            Port { name: p.port_name, label, ardupilot: text.contains("ardupilot"), usb }
+            // Windows already puts the port in the name, as in "USB Serial Device (COM5)".
+            let label = match label {
+                l if l.is_empty() => short,
+                l if l.contains(&format!("({short})")) => l,
+                l => format!("{l} ({short})"),
+            };
+            Port { name: p.port_name, label, ardupilot: known || text.contains("ardupilot"), usb }
         })
         .collect();
     ports.sort_by_key(|p| (!p.ardupilot, !p.usb, p.name.clone()));
@@ -331,14 +339,25 @@ fn open_port(port: &Port) -> Result<Session<Box<dyn serialport::SerialPort>>, Fa
     let mut result = Err(Failure::Other(String::new()));
     // USB flight controllers ignore the speed. 57600 is the usual telemetry radio speed.
     for baud in if port.ardupilot { &[115_200][..] } else { &[115_200, 57_600][..] } {
-        let link = serialport::new(&port.name, *baud).timeout(Duration::from_millis(50)).open().map_err(|e| {
+        let mut builder = serialport::new(&port.name, *baud).timeout(Duration::from_millis(50));
+        if cfg!(windows) {
+            // Other systems raise this "ready" signal by themselves; some boards stay silent without it.
+            builder = builder.dtr_on_open(true);
+        }
+        let link = builder.open().map_err(|e| {
             let text = e.to_string().to_lowercase();
             Failure::Other(match e.kind {
                 _ if text.contains("busy") || text.contains("lock") || text.contains("denied") && cfg!(windows) => {
                     busy_message(&port.name, &[])
                 }
                 serialport::ErrorKind::Io(ErrorKind::PermissionDenied) => {
-                    format!("You do not have permission to open {}.", port.name)
+                    let fix = if cfg!(target_os = "linux") {
+                        " Run \"sudo usermod -aG dialout $USER\" in a terminal (the group is \"uucp\" on Arch), then sign \
+                          out and in again."
+                    } else {
+                        ""
+                    };
+                    format!("You do not have permission to open {}.{fix}", port.name)
                 }
                 _ => format!("Could not open {}: {e}", port.name),
             })
