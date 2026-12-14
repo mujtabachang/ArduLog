@@ -2,7 +2,7 @@
 
 use super::plots::{mode_slot, number};
 use super::{Document, Tab, date_text, size_text, theme};
-use ardulog::analysis::{Analysis, clock, clock_ms};
+use ardulog::analysis::{Analysis, Event, clock, clock_ms};
 use ardulog::decode::Severity;
 use eframe::egui::{self, Align2, FontId, RichText, ScrollArea, Sense, Stroke, vec2};
 use egui_extras::{Column, TableBuilder};
@@ -26,14 +26,33 @@ pub struct ParamFilter {
 }
 
 /// A bar of flight modes with error marks. Clicking selects a moment.
-fn timeline(ui: &mut egui::Ui, a: &Analysis, cursor: &mut f64) {
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click_and_drag());
+fn timeline(ui: &mut egui::Ui, a: &Analysis, cursor: &mut f64, profile: bool) {
+    let profile_height = if profile && !a.track.points.is_empty() { 46.0 } else { 0.0 };
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0 + profile_height), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     let dark = ui.visuals().dark_mode;
     let ink = ui.visuals().text_color();
     let total = a.summary.duration.max(1e-3);
     let x = |t: f64| rect.left() + (t / total) as f32 * rect.width();
-    let bar = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + 26.0));
+    let top = rect.top() + profile_height;
+    let bar = egui::Rect::from_min_size(egui::pos2(rect.left(), top), vec2(rect.width(), 26.0));
+    if profile_height > 0.0 {
+        let color = theme::series(2, dark);
+        let lo = a.track.points.iter().map(|p| p.up).fold(0.0, f64::min);
+        let hi = a.track.points.iter().map(|p| p.up).fold(1.0, f64::max);
+        let y = |v: f64| top - 3.0 - ((v - lo) / (hi - lo)) as f32 * (profile_height - 7.0);
+        for run in a.track.points.chunk_by(|_, p| !p.gap_before) {
+            let points = run.iter().map(|p| egui::pos2(x(p.time), y(p.up))).collect();
+            painter.add(egui::Shape::line(points, Stroke::new(1.7, color)));
+        }
+        for (a, b) in a.track.gaps() {
+            let gap = egui::Rect::from_min_max(egui::pos2(x(a.time), rect.top()), egui::pos2(x(b.time), top));
+            painter.rect_filled(gap, 0, theme::series(3, dark).gamma_multiply(0.2));
+        }
+        if let Some(here) = a.track.position_at(*cursor) {
+            painter.circle_filled(egui::pos2(x(*cursor), y(here.up)), 3.5, color);
+        }
+    }
     painter.rect_filled(bar, 4.0, ui.visuals().faint_bg_color);
     for m in &a.modes {
         let part = egui::Rect::from_x_y_ranges(x(m.start)..=(x(m.end) - 2.0).max(x(m.start) + 1.0), bar.y_range());
@@ -44,11 +63,11 @@ fn timeline(ui: &mut egui::Ui, a: &Analysis, cursor: &mut f64) {
             painter.galley(part.left_center() + vec2(6.0, -text.size().y / 2.0), text, ink);
         }
     }
-    for e in a.events.iter().filter(|e| e.severity == Severity::Error) {
-        painter.vline(x(e.time), bar.y_range(), Stroke::new(2.0, theme::critical()));
+    for item in &a.incidents {
+        painter.vline(x(item.time), bar.y_range(), Stroke::new(2.5, theme::severity(item.severity, ui).1));
     }
     let now = x(*cursor);
-    painter.vline(now, bar.y_range(), Stroke::new(1.5, ink));
+    painter.vline(now, rect.top()..=bar.bottom(), Stroke::new(1.5, ink));
     let font = FontId::proportional(11.5);
     let weak = ui.visuals().weak_text_color();
     painter.text(rect.left_bottom(), Align2::LEFT_BOTTOM, "0:00", font.clone(), weak);
@@ -62,8 +81,14 @@ fn timeline(ui: &mut egui::Ui, a: &Analysis, cursor: &mut f64) {
         let t = ((pos.x - rect.left()) / rect.width()) as f64 * total;
         let near = 4.0 / rect.width() as f64 * total;
         let mut text = format!("{}  {}", clock(t), a.mode_at(t).map_or("", |m| m.name.as_str()));
-        for e in a.events.iter().filter(|e| e.severity == Severity::Error && (e.time - t).abs() < near) {
-            text += &format!("\n{}", e.text);
+        if profile_height > 0.0 {
+            match a.track.position_at(t) {
+                Some(p) => text += &format!("   {:.1} m", p.up),
+                None => text += "   No GPS fix",
+            }
+        }
+        for item in a.incidents.iter().filter(|e| (e.time - t).abs() < near) {
+            text += &format!("\n{}", item.title);
         }
         r.on_hover_text_at_pointer(text);
     }
@@ -74,9 +99,10 @@ fn tiles(ui: &mut egui::Ui, items: &[(String, String, String)]) {
     const GAP: f32 = 8.0;
     const PAD: f32 = 12.0;
     let width = ui.available_width();
-    let columns = (((width + GAP) / (165.0 + GAP)) as usize).clamp(1, items.len().max(1));
-    let each = (width - GAP * (columns - 1) as f32) / columns as f32;
+    let limit = (((width + GAP) / (170.0 + GAP)) as usize).clamp(1, 5);
+    let columns = items.len().div_ceil(items.len().div_ceil(limit).max(1)).max(1);
     for row in items.chunks(columns) {
+        let each = (width - GAP * (row.len() - 1) as f32) / row.len() as f32;
         let (rect, _) = ui.allocate_exact_size(vec2(width, 82.0), Sense::hover());
         for (i, (label, value, note)) in row.iter().enumerate() {
             let cell = egui::Rect::from_min_size(rect.min + vec2(i as f32 * (each + GAP), 0.0), vec2(each, rect.height()));
@@ -84,13 +110,13 @@ fn tiles(ui: &mut egui::Ui, items: &[(String, String, String)]) {
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(cell.shrink2(vec2(PAD, 9.0))));
             inner.spacing_mut().item_spacing.y = 2.0;
             inner.add(egui::Label::new(RichText::new(label).weak()).truncate());
-            inner.add(egui::Label::new(RichText::new(value).size(21.0).strong()).truncate());
+            inner.add(egui::Label::new(RichText::new(value).size(22.0).strong()).truncate());
             inner.add(egui::Label::new(RichText::new(note).small().weak()).truncate());
         }
     }
 }
 
-pub fn overview(ui: &mut egui::Ui, doc: &mut Document) {
+pub fn overview(ui: &mut egui::Ui, doc: &mut Document, library_name: Option<&str>) {
     let (a, log) = (&doc.analysis, &doc.log);
     let s = &a.summary;
     let mut go = None;
@@ -100,8 +126,12 @@ pub fn overview(ui: &mut egui::Ui, doc: &mut Document) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 104.0), Sense::hover());
         theme::hero(ui, rect, 0.36, if rect.width() < 700.0 { 110 } else { 215 });
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(18.0, 24.0))));
-        let name = if s.firmware.is_empty() { s.vehicle.name() } else { &s.firmware };
-        inner.add(egui::Label::new(RichText::new(name).size(22.0).color(theme::ON_ART)).truncate());
+        let firmware = if s.firmware.is_empty() { s.vehicle.name() } else { &s.firmware };
+        if library_name.is_some() {
+            about.insert(1, firmware.to_string());
+        }
+        let name = library_name.unwrap_or(firmware);
+        inner.add(egui::Label::new(RichText::new(name).size(23.0).strong().color(theme::ON_ART)).truncate());
         inner.add(egui::Label::new(RichText::new(about.join("   ·   ")).color(theme::ON_ART_WEAK)).truncate());
         ui.add_space(8.0);
         let mut items: Vec<(String, String, String)> = Vec::new();
@@ -122,7 +152,7 @@ pub fn overview(ui: &mut egui::Ui, doc: &mut Document) {
         }
         match s.max_distance {
             Some(v) => {
-                let note = if a.track.home.is_some() { "furthest from home" } else { "furthest from first fix" };
+                let note = if a.track.homes.is_empty() { "furthest from first fix" } else { "furthest from home" };
                 tile("Max distance", format!("{v:.0} m"), note);
             }
             None => tile("Max distance", "Unknown".into(), "no GPS position"),
@@ -135,61 +165,116 @@ pub fn overview(ui: &mut egui::Ui, doc: &mut Document) {
         }
         tiles(ui, &items);
         ui.add_space(12.0);
-        ui.label(RichText::new("Flight modes").strong());
-        timeline(ui, a, &mut doc.cursor);
-        let modes: Vec<String> = s.modes.iter().map(|(n, t)| format!("{n} {}", clock(*t))).collect();
-        ui.weak(if modes.is_empty() { "No mode records".into() } else { modes.join("   ·   ") });
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(if a.track.points.is_empty() { "Flight modes" } else { "Altitude & flight modes" });
+            let gaps = a.track.gaps().count();
+            if gaps > 0 {
+                theme::badge(ui, format!("GPS gaps: {gaps}"), theme::series(3, ui.visuals().dark_mode));
+            }
+        });
+        timeline(ui, a, &mut doc.cursor, true);
+        ui.horizontal_wrapped(|ui| {
+            if s.modes.is_empty() {
+                ui.weak("No mode records");
+            }
+            for (i, (name, duration)) in s.modes.iter().enumerate() {
+                theme::badge(ui, format!("{name}  {}", clock(*duration)), theme::series(i, ui.visuals().dark_mode));
+            }
+        });
         ui.add_space(12.0);
-        let problems: Vec<_> = a.events.iter().filter(|e| e.severity >= Severity::Warning).collect();
-        ui.label(RichText::new("Errors and warnings").strong());
-        if problems.is_empty() {
-            ui.label("✔ None recorded");
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Flight diagnostics");
+            if a.incidents.is_empty() {
+                theme::badge(ui, "No warnings recorded", theme::severity(Severity::Good, ui).1);
+            } else {
+                let records = a.incidents.iter().map(|i| i.records.len()).sum::<usize>();
+                ui.weak(format!("Incidents: {}   ·   Log records: {records}", a.incidents.len()));
+            }
+        });
+        if log.truncated || log.skipped_bytes > 0 {
+            let detail = if log.truncated { "The recording ends with a partial record. " } else { "" };
+            let skipped = if log.skipped_bytes > 0 { format!("{} damaged bytes skipped.", log.skipped_bytes) } else { String::new() };
+            ui.colored_label(theme::severity(Severity::Warning, ui).1, format!("{detail}{skipped}"));
         }
-        for e in &problems {
-            let (icon, color) = theme::severity(e.severity, ui);
-            ui.horizontal(|ui| {
-                ui.monospace(clock_ms(e.time));
-                ui.colored_label(color, icon);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Show in plots").clicked() {
-                        go = Some(e.time);
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let text = if e.kind == "MODE" { format!("Mode changed to {}", e.text) } else { e.text.clone() };
-                        ui.add(egui::Label::new(text).truncate());
+        for (index, item) in a.incidents.iter().enumerate() {
+            let first = item.records[0];
+            let (icon, color) = theme::severity(item.severity, ui);
+            theme::card(ui).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    theme::badge(ui, format!("{icon}  {}", clock_ms(item.time)), color);
+                    ui.label(RichText::new(&item.title).size(16.0).strong());
+                });
+                if !item.explanation.is_empty() {
+                    ui.label(&item.explanation);
+                }
+                if !item.readings.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        for reading in &item.readings {
+                            theme::badge(ui, reading, theme::series(0, ui.visuals().dark_mode));
+                        }
                     });
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(theme::primary(&plot_action(&a.events[first]))).clicked() {
+                        go = Some((first, false));
+                    }
+                    if ui.button("Replay incident").on_hover_text("Start five seconds before this event").clicked() {
+                        go = Some((first, true));
+                    }
+                });
+                egui::CollapsingHeader::new(format!("Raw events ({})", item.records.len())).id_salt(index).show(ui, |ui| {
+                    for &i in &item.records {
+                        let e = &a.events[i];
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.link(clock_ms(e.time)).clicked() {
+                                go = Some((i, false));
+                            }
+                            ui.monospace(format!("{}  {}", e.kind, e.code.fields()));
+                            ui.label(&e.text);
+                        });
+                    }
                 });
             });
         }
-        if log.skipped_bytes > 0 {
-            ui.add_space(10.0);
-            ui.weak(format!("{} bytes of this file were damaged and skipped.", log.skipped_bytes));
-        }
     });
-    if let Some(t) = go {
-        show_in_plots(doc, t);
+    if let Some((i, replay)) = go {
+        inspect(doc, i, replay);
     }
 }
 
-fn show_in_plots(doc: &mut Document, t: f64) {
-    doc.cursor = t;
-    doc.plots.focus(t);
-    doc.tab = Tab::Plots;
+fn plot_action(e: &Event) -> String {
+    e.code.preset().map_or_else(|| "Show in plots".into(), |name| format!("View {name}"))
+}
+
+fn inspect(doc: &mut Document, index: usize, replay: bool) {
+    let e = &doc.analysis.events[index];
+    doc.plots.inspect(&doc.log, e);
+    if replay {
+        doc.cursor = doc.track.replay(e.time, doc.log.duration);
+        doc.tab = Tab::Track;
+    } else {
+        doc.cursor = e.time;
+        doc.tab = Tab::Plots;
+    }
 }
 
 pub fn events(ui: &mut egui::Ui, doc: &mut Document) {
-    timeline(ui, &doc.analysis, &mut doc.cursor);
+    timeline(ui, &doc.analysis, &mut doc.cursor, false);
     let f = &mut doc.events;
     ui.horizontal_wrapped(|ui| {
         ui.add(egui::TextEdit::singleline(&mut f.search).hint_text("Search events").desired_width(200.0));
         for (_, name, on) in &mut f.kinds {
             ui.checkbox(on, *name);
         }
+        if (!f.search.is_empty() || f.kinds.iter().any(|k| !k.2)) && ui.small_button("Clear filters").clicked() {
+            *f = EventFilter::default();
+        }
     });
     let query = f.search.trim().to_lowercase();
     let on = |kind: &str| f.kinds.iter().any(|k| k.0 == kind && k.2);
-    let list: Vec<_> =
-        doc.analysis.events.iter().filter(|e| on(e.kind) && e.text.to_lowercase().contains(&query)).collect();
+    let list: Vec<_> = doc.analysis.events.iter().enumerate()
+        .filter(|(_, e)| on(e.kind) && e.text.to_lowercase().contains(&query)).collect();
     ui.weak(format!("{} of {} events. Click one to move the cursor there.", list.len(), doc.analysis.events.len()));
     let mut go = None;
     let mut select = None;
@@ -200,7 +285,7 @@ pub fn events(ui: &mut egui::Ui, doc: &mut Document) {
         .column(Column::exact(86.0))
         .column(Column::exact(56.0))
         .column(Column::remainder().clip(true))
-        .column(Column::exact(110.0))
+        .column(Column::exact(130.0))
         .header(24.0, |mut h| {
             for t in ["Time", "Type", "Event", ""] {
                 h.col(|ui| {
@@ -210,7 +295,7 @@ pub fn events(ui: &mut egui::Ui, doc: &mut Document) {
         })
         .body(|body| {
             body.rows(26.0, list.len(), |mut row| {
-                let e = list[row.index()];
+                let (i, e) = list[row.index()];
                 row.set_selected((e.time - doc.cursor).abs() < 1e-9);
                 row.col(|ui| {
                     ui.add(egui::Label::new(RichText::new(clock_ms(e.time)).monospace()).selectable(false));
@@ -221,11 +306,11 @@ pub fn events(ui: &mut egui::Ui, doc: &mut Document) {
                 row.col(|ui| {
                     let (icon, color) = theme::severity(e.severity, ui);
                     ui.add(egui::Label::new(RichText::new(icon).color(color)).selectable(false));
-                    ui.add(egui::Label::new(&e.text).selectable(false).truncate());
+                    ui.add(egui::Label::new(&e.text).selectable(false).truncate()).on_hover_text(&e.text);
                 });
                 row.col(|ui| {
-                    if ui.small_button("Show in plots").clicked() {
-                        go = Some(e.time);
+                    if ui.small_button(plot_action(e)).clicked() {
+                        go = Some(i);
                     }
                 });
                 if row.response().clicked() {
@@ -236,8 +321,8 @@ pub fn events(ui: &mut egui::Ui, doc: &mut Document) {
     if let Some(t) = select {
         doc.cursor = t;
     }
-    if let Some(t) = go {
-        show_in_plots(doc, t);
+    if let Some(i) = go {
+        inspect(doc, i, false);
     }
 }
 
@@ -252,6 +337,9 @@ pub fn parameters(ui: &mut egui::Ui, doc: &mut Document) {
     ui.horizontal_wrapped(|ui| {
         ui.add(egui::TextEdit::singleline(&mut f.search).hint_text("Search, e.g. FS_THR or batt").desired_width(260.0));
         ui.add_enabled(has_defaults, egui::Checkbox::new(&mut f.changed_only, "Only values changed from default"));
+        if (!f.search.is_empty() || f.changed_only) && ui.small_button("Clear filters").clicked() {
+            *f = ParamFilter::default();
+        }
     });
     let query = f.search.trim().to_uppercase();
     let words: Vec<&str> = query.split_whitespace().collect();

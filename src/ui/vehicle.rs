@@ -140,7 +140,13 @@ impl VehicleView {
         });
         if let Some(m) = &self.message {
             ui.add_space(4.0);
-            ui.colored_label(theme::critical(), format!("✖ {m}"));
+            let message = format!("✖ {m}");
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(theme::critical(), message);
+                if ui.small_button("Dismiss").clicked() {
+                    self.message = None;
+                }
+            });
         }
         if !self.connected() {
             return None;
@@ -279,10 +285,14 @@ impl VehicleView {
                 ui.label("Reading the list of logs…");
             });
         } else if let Some(n) = &self.notice {
-            ui.horizontal(|ui| {
-                ui.label(format!("✔ {n}"));
+            let notice = format!("✔ {n}");
+            ui.horizontal_wrapped(|ui| {
+                ui.label(notice);
                 if ui.link("Show folder").clicked() {
                     reveal(folder);
+                }
+                if ui.small_button("Dismiss").clicked() {
+                    self.notice = None;
                 }
             });
         }

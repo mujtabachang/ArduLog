@@ -1,7 +1,9 @@
 pub mod analysis;
 pub mod dataflash;
 pub mod decode;
+pub mod diagnostics;
 pub mod download;
+pub mod export;
 pub mod geo;
 pub mod library;
 pub mod mavlink;

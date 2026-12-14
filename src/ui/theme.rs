@@ -3,8 +3,8 @@ use eframe::egui::{self, Color32, CornerRadius, FontId, Rect, Stroke, TextStyle,
 
 /// Eight hues in a fixed order chosen to stay distinguishable with colour-blind vision,
 /// stepped separately for light and dark backgrounds.
-const LIGHT: [u32; 8] = [0x257de0, 0xf47230, 0x00b894, 0xf2a600, 0xee7fac, 0x008a17, 0x6a4ce2, 0xec4647];
-const DARK: [u32; 8] = [0x338ced, 0xe76624, 0x00a888, 0xd28e05, 0xe24d8b, 0x0aac23, 0x9887ef, 0xeb6263];
+const LIGHT: [u32; 8] = [0x1268b7, 0xbd500e, 0x008274, 0x996500, 0xc43280, 0x487c22, 0x6743cb, 0xc53247];
+const DARK: [u32; 8] = [0x55b9ff, 0xff9762, 0x42d7b4, 0xffc751, 0xf28ec5, 0x9bd96b, 0xb59aff, 0xff727e];
 pub const SERIES_COLORS: usize = 8;
 
 fn rgb(v: u32) -> Color32 {
@@ -16,16 +16,24 @@ pub fn series(i: usize, dark: bool) -> Color32 {
 }
 
 pub fn critical() -> Color32 {
-    rgb(0xdc3c3d)
+    rgb(0xea4859)
 }
 
 pub fn severity(s: Severity, ui: &egui::Ui) -> (&'static str, Color32) {
     match s {
         Severity::Info => ("•", ui.visuals().weak_text_color()),
-        Severity::Good => ("✔", rgb(if ui.visuals().dark_mode { 0x0aac23 } else { 0x008a17 })),
-        Severity::Warning => ("⚠", rgb(if ui.visuals().dark_mode { 0xfbb315 } else { 0xb87800 })),
-        Severity::Error => ("✖", critical()),
+        Severity::Good => ("✔", series(2, ui.visuals().dark_mode)),
+        Severity::Warning => ("⚠", series(3, ui.visuals().dark_mode)),
+        Severity::Error => ("✖", series(7, ui.visuals().dark_mode)),
     }
+}
+
+pub fn appearance(ctx: &egui::Context, dark: Option<bool>) {
+    ctx.set_theme(match dark {
+        Some(true) => egui::ThemePreference::Dark,
+        Some(false) => egui::ThemePreference::Light,
+        None => egui::ThemePreference::System,
+    });
 }
 
 pub fn apply(ctx: &egui::Context) {
@@ -33,24 +41,25 @@ pub fn apply(ctx: &egui::Context) {
         ctx.style_mut_of(theme, |s| {
             s.text_styles.insert(TextStyle::Body, FontId::proportional(14.0));
             s.text_styles.insert(TextStyle::Button, FontId::proportional(14.0));
-            s.text_styles.insert(TextStyle::Small, FontId::proportional(11.5));
+            s.text_styles.insert(TextStyle::Small, FontId::proportional(12.0));
             s.text_styles.insert(TextStyle::Heading, FontId::proportional(20.0));
             s.spacing.item_spacing = egui::vec2(8.0, 6.0);
             s.spacing.button_padding = egui::vec2(9.0, 4.0);
             let v = &mut s.visuals;
             let accent = series(0, v.dark_mode);
-            v.selection.bg_fill = accent.gamma_multiply(if v.dark_mode { 0.55 } else { 0.3 });
+            v.selection.bg_fill = accent.gamma_multiply(if v.dark_mode { 0.27 } else { 0.16 });
+            v.selection.stroke = Stroke::new(1.0, accent);
             v.hyperlink_color = accent;
             if v.dark_mode {
-                v.panel_fill = rgb(0x0d1424);
-                v.window_fill = rgb(0x141e33);
-                v.window_stroke.color = rgb(0x2a3957);
-                v.extreme_bg_color = rgb(0x080d19);
-                v.faint_bg_color = rgb(0x141d30);
-                v.override_text_color = Some(rgb(0xe3e9f4));
+                v.panel_fill = rgb(0x0c1421);
+                v.window_fill = rgb(0x142236);
+                v.window_stroke.color = rgb(0x31435b);
+                v.extreme_bg_color = rgb(0x080f1a);
+                v.faint_bg_color = rgb(0x131f31);
+                v.override_text_color = Some(rgb(0xe7effb));
                 let w = &mut v.widgets;
-                w.noninteractive.bg_stroke.color = rgb(0x212d45);
-                for (state, fill) in [(&mut w.inactive, 0x1b2740), (&mut w.hovered, 0x26365a), (&mut w.active, 0x30446f), (&mut w.open, 0x22304e)] {
+                w.noninteractive.bg_stroke.color = rgb(0x25364d);
+                for (state, fill) in [(&mut w.inactive, 0x1a2b42), (&mut w.hovered, 0x253e5e), (&mut w.active, 0x305071), (&mut w.open, 0x203a55)] {
                     state.weak_bg_fill = rgb(fill);
                     state.bg_fill = rgb(fill);
                 }
@@ -83,6 +92,21 @@ pub fn border(ui: &egui::Ui) -> Stroke {
 /// A raised box that groups related things.
 pub fn card(ui: &egui::Ui) -> egui::Frame {
     egui::Frame::new().fill(ui.visuals().faint_bg_color).stroke(border(ui)).corner_radius(10).inner_margin(14)
+}
+
+pub fn badge(ui: &mut egui::Ui, text: impl Into<String>, color: Color32) {
+    let frame = egui::Frame::new()
+        .fill(color.gamma_multiply(0.13))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(7, 3));
+    // Wrap the badge as a unit rather than squeezing its text into the end of a toolbar.
+    let padding = frame.total_margin().sum().x;
+    let text = egui::WidgetText::from(egui::RichText::new(text).small().strong().color(color));
+    let label = text.into_galley(ui, Some(egui::TextWrapMode::Wrap), (ui.available_width() - padding).max(1.0), TextStyle::Small);
+    if label.size().x + padding > ui.available_size_before_wrap().x {
+        ui.end_row();
+    }
+    frame.show(ui, |ui| ui.label(label));
 }
 
 /// The main action on a screen.

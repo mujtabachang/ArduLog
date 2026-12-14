@@ -8,22 +8,24 @@ Rust · Copter and Plane · Works offline
 
 </div>
 
-Something twitched at 3:39 and the quad came home on its own. Was it the radio, the GPS or the battery?
-ArduLog reads the `.bin` log and tells you in plain English, then shows you the moment on a chart and in the air.
+At 0:38 in the sample flight below, the quad switched to Return to Launch. The controller recorded a radio
+failsafe. You can see the link quality drop to 12% on the chart beside the flight path.
 
-<img src="docs/track-3d.jpg" width="100%" alt="A flight replayed in 3D, coloured by flight mode, with errors marked along the track">
+<img src="docs/track-3d.jpg" width="100%" alt="A sample flight replayed in 3D beside radio link quality and signal strength charts">
 
 ## What it does
 
-- **Downloads over USB.** Finds the flight controller, lists its logs, and re-requests any missing pieces.
-- **Explains the flight.** Duration, battery, height, distance, link quality, and every failsafe and mode change.
-- **Plots anything.** Ready-made charts for battery, vibration, GPS, motors and more, or overlay any field in the log.
-- **Replays in 2D and 3D.** Play back at up to 30×, over streets, satellite, hybrid, topographic, or no map at all.
-- **Searches parameters.** See the values recorded in the log, and which ones differ from the defaults.
+- Open a local `.bin` file or download logs over USB. ArduLog lists the logs on the controller and requests any missing pieces again.
+- Find flights by name, tag or date. Star favorites or filter the library to show only flights with incidents.
+- Investigate related warnings together, with the original controller records and sensor readings from the time of the incident.
+- Plot battery voltage, vibration, GPS quality or motor output, or combine numeric fields on a custom chart.
+- Replay the flight in 2D or 3D at 0.1× to 30× speed. The charts follow the replay, with or without a map.
+- Search parameters, check which values differ from their defaults and compare two flights for changes in settings, battery use and peak vibration.
+- Save a printable HTML report or export telemetry to CSV. Both omit GPS coordinates by default.
 
-| What happened | Why it happened |
+| Flight overview | Radio link at 0:38 |
 | --- | --- |
-| ![Overview with flight summary, mode timeline and list of errors](docs/overview.jpg) | ![Roll, pitch and yaw charts with flight modes shaded](docs/plots.jpg) |
+| ![Sample flight summary with altitude, modes and incident cards](docs/overview.jpg) | ![RC signal charts focused on a radio failsafe](docs/plots.jpg) |
 
 ## Get started
 
@@ -52,6 +54,8 @@ You need [Rust](https://rustup.rs) 1.92 or newer. On a Mac this makes `dist/Ardu
 scripts/make_app.sh
 ```
 
+Run `open dist/ArduLog.app` from the project folder to launch the Mac build.
+
 On Windows and Linux, run it directly. Ubuntu and Debian first need `sudo apt install libudev-dev pkg-config`.
 
 ```sh
@@ -60,7 +64,55 @@ cargo run --release
 
 ### Open a log
 
-Use *Open a log file…*, press Ctrl+O (⌘O on a Mac), or drop a `.bin` file on the window.
+Use *Open a log file…*, press Ctrl+O (⌘O on a Mac), or drop a `.bin` file on the window. If you switch to
+*Flight controller*, choose *Back to flight* to pick up where you left off. *File → Close flight* closes the log
+without deleting it.
+
+Choose *Show library* to bring back the sidebar. Its *Theme* menu lets you choose *Light*, *Dark* or *Follow system*.
+
+### Investigate an incident
+
+On *Overview*, expand *Raw events* to check the controller records behind an incident. ArduLog groups reports about
+the same issue within one second of the first report. It shows the last available reading for each suggested field
+if it was recorded within the preceding second. Possible explanations are suggestions, not confirmed causes.
+
+Choose the suggested chart, such as *View RC signal*, to zoom in on the event. *Replay incident* starts five seconds
+before the event and pauses five seconds after it. Click a chart during replay to pause at that point. Click the
+event timestamp above the charts to jump back to the incident.
+
+### Hide and restore charts
+
+| What you want to hide | How to hide it | How to bring it back |
+| --- | --- | --- |
+| All charts in *Replay* | *Hide charts* or *× Close charts* | *Show charts* in the replay toolbar |
+| One chart in *Replay* | *×* beside its title | *Show all charts*, or *Show charts* if you hid the last one |
+| One chart in *Plots* | *Close* beside the chart | *Reopen chart*. Repeat to restore charts in reverse order, with their fields and positions intact. |
+| The field list in *Plots* | *Hide fields* | *Show fields* |
+
+ArduLog remembers whether the replay panel is open across flights and restarts. Hiding charts in *Replay* leaves
+your *Plots* layout alone. If you switch from a custom layout to a preset, *Restore my charts* brings that layout
+back for the open flight.
+
+### Organize and compare flights
+
+Use *File → Add to library* to copy an external log into the library. Star a favorite or use the row's *… → Rename
+& tag…* menu. Names and comma-separated tags are saved locally, without changing the original filename. Search by
+name, tag, date, vehicle or firmware, or filter for flights with incidents.
+
+Open the flight you want to investigate, then use *Compare → Choose reference…* or select *Compare with open
+flight* in another library row's menu. *Clear reference* removes the comparison without closing the current log.
+Changes are the current value minus the reference. Parameters use the last value recorded in each log; missing
+values are marked separately.
+
+### Share a report
+
+Choose *Export → Flight report (.html)* and open the saved file in a browser. Use the browser's print dialog to
+save a PDF. *Telemetry (.csv)* writes one row per numeric reading from the ready-made charts plus GPS speed, grouped
+by message type, with timestamps in seconds from the start of the log. Exports need a new filename.
+
+*Include GPS coordinates* adds the route and first fix to the report, or GPS latitude, longitude and altitude to the
+CSV. This option resets after each export. Review the report before sharing: flight time and relative measurements
+are still included when coordinates are off.
 
 ### Download from a flight controller
 
@@ -74,7 +126,9 @@ Mission Planner.
 
 | Where | How |
 | --- | --- |
-| Plots | Scroll to zoom, drag to move, Shift-drag to zoom to a selection, double-click to reset |
+| Events and Parameters | *Clear filters* resets the search and checkboxes. |
+| Plots | Scroll to zoom, drag to move, Shift-drag to zoom to a selection, double-click to reset. With *Pin time* on, click to move the cursor. |
+| Replay | *Prev* and *Next* step through recorded GPS fixes. Without GPS they step by 1/30 second. *Fit track* brings the whole flight back into view. |
 | 2D track | Drag to move, scroll to zoom |
 | 3D track | Drag to turn, Shift-drag to move, scroll to zoom |
 
@@ -93,6 +147,7 @@ The map services have their own usage terms. Check them before you distribute a 
 ## Good to know
 
 - *Unknown date* means there was no GPS time.
+- A lost GPS fix or more than two seconds between fixes breaks the track. ArduLog does not draw a position or place errors inside a gap.
 - If a log has no arming records and `LOG_DISARMED` is 0, the whole log counts as armed time, marked *inferred*.
 - Downloading from a flight controller has been tested on a Mac only. On Windows and Linux the app is built, tested and
   started automatically, but not yet with a real flight controller.

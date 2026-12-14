@@ -459,16 +459,14 @@ fn half(h: u16) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn pad(s: &str, n: usize) -> Vec<u8> {
+pub(crate) mod test_data {
+    pub fn pad(s: &str, n: usize) -> Vec<u8> {
         let mut v = s.as_bytes().to_vec();
         v.resize(n, 0);
         v
     }
 
-    fn fmt(id: u8, len: u8, name: &str, kinds: &str, cols: &str) -> Vec<u8> {
+    pub fn fmt(id: u8, len: u8, name: &str, kinds: &str, cols: &str) -> Vec<u8> {
         let mut v = vec![0xA3, 0x95, 128, id, len];
         v.extend(pad(name, 4));
         v.extend(pad(kinds, 16));
@@ -476,11 +474,17 @@ mod tests {
         v
     }
 
-    fn msg(id: u8, body: &[&[u8]]) -> Vec<u8> {
+    pub fn msg(id: u8, body: &[&[u8]]) -> Vec<u8> {
         let mut v = vec![0xA3, 0x95, id];
         body.iter().for_each(|b| v.extend(*b));
         v
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_data::*;
+    use super::*;
 
     fn bat(t: u64, inst: u8, volt: f32, curr: i16) -> Vec<u8> {
         msg(10, &[&t.to_le_bytes(), &[inst], &volt.to_le_bytes(), &curr.to_le_bytes()])
