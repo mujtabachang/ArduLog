@@ -130,7 +130,7 @@ Mission Planner.
 | Plots | Scroll to zoom, drag to move, Shift-drag to zoom to a selection, double-click to reset. With *Pin time* on, click to move the cursor. |
 | Replay | *Prev* and *Next* step through recorded GPS fixes. Without GPS they step by 1/30 second. *Fit track* brings the whole flight back into view. |
 | 2D track | Drag to move, scroll to zoom |
-| 3D track | Drag to turn, Shift-drag to move, scroll to zoom |
+| 3D track | Drag to turn, Shift-drag to move and scroll to zoom. You can move the camera up to 2,000 km from the flight. |
 
 ## Safe and private
 

@@ -3,6 +3,10 @@
 pub const EARTH_RADIUS_M: f64 = 6_378_137.0;
 pub type V3 = [f64; 3];
 
+fn world_width(lat: f64) -> f64 {
+    std::f64::consts::TAU * EARTH_RADIUS_M * lat.to_radians().cos()
+}
+
 /// A flat local frame, accurate to well under a metre over normal flight distances.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Frame {
@@ -47,6 +51,15 @@ impl Tile {
         let n = 2f64.powi(self.z as i32);
         let y = std::f64::consts::PI * (1.0 - 2.0 * (self.y as f64 + v) / n);
         (y.sinh().atan().to_degrees(), (self.x as f64 + u) / n * 360.0 - 180.0)
+    }
+
+    /// Wrap longitude once at the tile centre. Wrapping each edge separately can stretch
+    /// a distant tile across the entire flight when zoomed out.
+    pub fn local_point(&self, frame: &Frame, u: f64, v: f64) -> V3 {
+        let (lat, mid_lon) = self.point(0.5, v);
+        let (mid_east, north) = frame.to_local(lat, mid_lon);
+        let width = world_width(frame.lat) / 2f64.powi(self.z as i32);
+        [mid_east + (u - 0.5) * width, north, 0.0]
     }
 
     pub fn children(&self) -> [Tile; 4] {
@@ -159,7 +172,7 @@ impl View {
 pub fn visible_tiles(frame: &Frame, cam: &Camera, view: &View, max_px: f64, max_zoom: u8) -> Vec<Tile> {
     let (lat, lon) = frame.to_geo(cam.target[0], cam.target[1]);
     // Start from tiles at least as large as everything worth drawing.
-    let world = std::f64::consts::TAU * EARTH_RADIUS_M * lat.to_radians().cos();
+    let world = world_width(lat);
     let z = (world / (cam.distance * 12.0)).log2().floor().clamp(1.0, max_zoom as f64) as u8;
     let mid = Tile::at(lat, lon, z);
     let n = 1i64 << z;
@@ -177,11 +190,7 @@ pub fn visible_tiles(frame: &Frame, cam: &Camera, view: &View, max_px: f64, max_
     }
     let mut out = Vec::new();
     while let Some(t) = stack.pop() {
-        let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(u, v)| {
-            let (lat, lon) = t.point(u, v);
-            let (e, n) = frame.to_local(lat, lon);
-            [e, n, 0.0]
-        });
+        let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(u, v)| t.local_point(frame, u, v));
         if !view.may_see(&corners) {
             continue;
         }
@@ -267,7 +276,9 @@ mod tests {
     #[test]
     fn tile_choice_covers_the_screen_without_exploding() {
         let frame = Frame { lat: -35.3632, lon: 149.1652 };
-        for (distance, pitch) in [(50.0, 90.0), (500.0, 90.0), (500.0, 10.0), (5e4, 30.0), (2e5, 90.0), (3e6, 90.0)] {
+        for (distance, pitch) in
+            [(50.0, 90.0), (500.0, 90.0), (500.0, 10.0), (5e4, 30.0), (2e5, 90.0), (2e6, 4.0), (2e6, 32.0), (3e6, 90.0)]
+        {
             let cam = Camera { target: [0.0, 0.0, 0.0], distance, yaw: 30.0, pitch };
             let v = cam.view((500.0, 350.0), (1000.0, 700.0));
             let tiles = visible_tiles(&frame, &cam, &v, 256.0, 19);
@@ -275,6 +286,16 @@ mod tests {
             let center = frame.to_geo(0.0, 0.0);
             assert!(tiles.iter().any(|t| Tile::at(center.0, center.1, t.z) == *t));
         }
+    }
+
+    #[test]
+    fn wide_3d_view_does_not_pull_in_tiles_from_the_opposite_meridian() {
+        let frame = Frame { lat: 15.0, lon: 0.0 };
+        let cam = Camera { target: [0.0; 3], distance: 2e6, yaw: 0.0, pitch: 60.0 };
+        let view = cam.view((500.0, 350.0), (1000.0, 700.0));
+        let tiles = visible_tiles(&frame, &cam, &view, 256.0, 19);
+        assert!(tiles.iter().any(|t| *t == Tile::at(frame.lat, frame.lon, t.z)));
+        assert!(tiles.iter().all(|t| t.point(0.5, 0.5).1.abs() < 90.0));
     }
 
     #[test]
