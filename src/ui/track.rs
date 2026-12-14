@@ -314,7 +314,7 @@ fn navigate(ui: &egui::Ui, r: &egui::Response, cam: &mut Camera, view: &mut View
         let factor = pinch * (wheel * 0.004).exp();
         if factor != 1.0 {
             let under = view.ground(pos.x as f64, pos.y as f64);
-            cam.distance = (cam.distance / factor).clamp(8.0, 2e5);
+            cam.distance = (cam.distance / factor).clamp(8.0, if three_d { 2e6 } else { 2e5 });
             if !three_d {
                 // Keep the place under the pointer where it is.
                 let after = cam.view(center, dims).ground(pos.x as f64, pos.y as f64);
@@ -326,6 +326,32 @@ fn navigate(ui: &egui::Ui, r: &egui::Response, cam: &mut Camera, view: &mut View
         }
     }
     *view = cam.view(center, dims);
+}
+
+fn tile_mesh(grid: &[Option<Pos2>], texture: egui::TextureId, [left, top, size]: [f32; 3]) -> Option<Mesh> {
+    let g = TILE_GRID;
+    let mut mesh = Mesh::with_texture(texture);
+    let mut numbers = vec![0u32; grid.len()];
+    for (k, p) in grid.iter().enumerate() {
+        if let Some(pos) = p {
+            numbers[k] = mesh.vertices.len() as u32;
+            let uv = pos2(left + (k % (g + 1)) as f32 / g as f32 * size, top + (k / (g + 1)) as f32 / g as f32 * size);
+            mesh.vertices.push(Vertex { pos: *pos, uv, color: Color32::WHITE });
+        }
+    }
+    for j in 0..g {
+        for i in 0..g {
+            let k = j * (g + 1) + i;
+            let quad = [k, k + 1, k + g + 2, k + g + 1];
+            if quad.iter().all(|q| grid[*q].is_some()) {
+                let [a, b, c, d] = quad.map(|q| numbers[q]);
+                mesh.add_triangle(a, b, c);
+                mesh.add_triangle(a, c, d);
+            }
+        }
+    }
+    // A clipped tile can have a row of vertices but no triangles. wgpu rejects an empty index buffer.
+    (!mesh.indices.is_empty()).then_some(mesh)
 }
 
 struct Scene<'a> {
@@ -352,11 +378,7 @@ impl Scene<'_> {
         let frame = &a.track.frame;
         let mut tiles = visible_tiles(frame, cam, &self.view, 256.0, 19);
         let middle = rect.center();
-        let corner = |t: &Tile, u: f64, v: f64| {
-            let (lat, lon) = t.point(u, v);
-            let (e, n) = frame.to_local(lat, lon);
-            self.point([e, n, 0.0])
-        };
+        let corner = |t: &Tile, u: f64, v: f64| self.point(t.local_point(frame, u, v));
         let offset = |t: &Tile| corner(t, 0.5, 0.5).map_or(f32::MAX, |p| p.distance(middle));
         tiles.sort_by(|a, b| offset(a).total_cmp(&offset(b)));
         store.update(ctx, self.map, &tiles);
@@ -370,28 +392,10 @@ impl Scene<'_> {
                 .flat_map(|j| (0..=g).map(move |i| (i, j)))
                 .map(|(i, j)| corner(t, i as f64 / g as f64, j as f64 / g as f64))
                 .collect();
-            for (texture, [left, top, size]) in pictures {
-                let mut mesh = Mesh::with_texture(texture);
-                let mut numbers = vec![0u32; grid.len()];
-                for (k, p) in grid.iter().enumerate() {
-                    if let Some(pos) = p {
-                        numbers[k] = mesh.vertices.len() as u32;
-                        let uv = pos2(left + (k % (g + 1)) as f32 / g as f32 * size, top + (k / (g + 1)) as f32 / g as f32 * size);
-                        mesh.vertices.push(Vertex { pos: *pos, uv, color: Color32::WHITE });
-                    }
+            for (texture, part) in pictures {
+                if let Some(mesh) = tile_mesh(&grid, texture, part) {
+                    self.painter.add(Shape::mesh(mesh));
                 }
-                for j in 0..g {
-                    for i in 0..g {
-                        let k = j * (g + 1) + i;
-                        let quad = [k, k + 1, k + g + 2, k + g + 1];
-                        if quad.iter().all(|q| grid[*q].is_some()) {
-                            let [a, b, c, d] = quad.map(|q| numbers[q]);
-                            mesh.add_triangle(a, b, c);
-                            mesh.add_triangle(a, c, d);
-                        }
-                    }
-                }
-                self.painter.add(Shape::mesh(mesh));
             }
         }
     }
@@ -603,6 +607,23 @@ impl Scene<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipped_map_tiles_need_a_complete_cell_to_draw() {
+        let side = TILE_GRID + 1;
+        let mut grid = vec![None; side * side];
+        let mesh = |grid: &[Option<Pos2>]| tile_mesh(grid, egui::TextureId::default(), [0.0, 0.0, 1.0]);
+        for (i, p) in grid[..side].iter_mut().enumerate() {
+            *p = Some(pos2(i as f32, 0.0));
+        }
+        assert!(mesh(&grid).is_none());
+
+        grid[side] = Some(pos2(0.0, 1.0));
+        grid[side + 1] = Some(pos2(1.0, 1.0));
+        let visible = mesh(&grid).unwrap();
+        assert!(visible.is_valid());
+        assert_eq!(visible.triangles().count(), 2);
+    }
 
     #[test]
     fn replaying_an_incident_respects_the_closed_chart_panel() {
