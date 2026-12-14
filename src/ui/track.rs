@@ -2,7 +2,7 @@
 
 use super::plots::mode_slot;
 use super::tiles::{MapStyle, TileStore};
-use super::{Document, theme};
+use super::{Document, plots, theme};
 use ardulog::analysis::{Analysis, TrackPoint, clock, clock_ms};
 use ardulog::dataflash::Log;
 use ardulog::decode::{Severity, Vehicle};
@@ -11,7 +11,7 @@ use ardulog::plotdata::{Series, SeriesKey};
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, Painter, PointerButton, Pos2, Rect, RichText, Sense, Shape, Stroke, pos2, vec2};
 use eframe::epaint::{PathStroke, Vertex};
 
-const SPEEDS: [f64; 5] = [1.0, 2.0, 5.0, 10.0, 30.0];
+const SPEEDS: [f64; 8] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0];
 /// Map tiles are split this many times each way, so perspective looks right on them.
 const TILE_GRID: usize = 8;
 
@@ -20,7 +20,9 @@ pub struct TrackView {
     camera: Option<Camera>,
     height_scale: f64,
     playing: bool,
+    stop_at: Option<f64>,
     speed: f64,
+    pub(super) charts: bool,
     roll: Series,
     pitch: Series,
     yaw: Series,
@@ -37,10 +39,30 @@ impl TrackView {
             camera: None,
             height_scale: 1.0,
             playing: false,
+            stop_at: None,
             speed: 1.0,
+            charts: true,
             roll: load("Roll"),
             pitch: load("Pitch"),
             yaw: load("Yaw"),
+        }
+    }
+
+    pub fn replay(&mut self, time: f64, duration: f64) -> f64 {
+        self.playing = true;
+        self.speed = 1.0;
+        self.stop_at = Some((time + 5.0).min(duration));
+        (time - 5.0).max(0.0)
+    }
+
+    pub fn pause(&mut self) {
+        self.playing = false;
+        self.stop_at = None;
+    }
+
+    fn charts_button(&mut self, ui: &mut egui::Ui) {
+        if ui.button(if self.charts { "Hide charts" } else { "Show charts" }).clicked() {
+            self.charts = !self.charts;
         }
     }
 }
@@ -66,14 +88,19 @@ fn fit(points: &[TrackPoint], home: Option<[f64; 2]>, three_d: bool, height_scal
 
 /// `map` is the chosen map style; returns true when the user changed it.
 pub fn show(ui: &mut egui::Ui, doc: &mut Document, tiles: &mut TileStore, map: &mut MapStyle) -> bool {
-    let Document { analysis: a, track: t, cursor, log, .. } = doc;
-    let points = &a.track.points;
-    if points.is_empty() {
-        ui.add_space(30.0);
-        ui.vertical_centered(|ui| ui.weak("This log has no GPS positions with a 3D fix, so there is no track to draw."));
+    if doc.analysis.track.points.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            doc.track.charts_button(ui);
+            ui.weak("No GPS positions with a 3D fix. You can still replay the recorded telemetry.");
+        });
+        playback(ui, doc);
+        if doc.track.charts {
+            plots::replay(ui, doc);
+        }
         return false;
     }
     let before = *map;
+    let Document { analysis: a, track: t, .. } = doc;
     let dark = ui.visuals().dark_mode;
     ui.horizontal_wrapped(|ui| {
         for (on, name) in [(false, "2D"), (true, "3D")] {
@@ -82,14 +109,15 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, tiles: &mut TileStore, map: &
                 t.camera = None;
             }
         }
-        ui.separator();
-        for style in MapStyle::ALL {
-            ui.selectable_value(map, style, style.name());
-        }
-        ui.separator();
-        if ui.button("Show all").clicked() {
+        egui::ComboBox::from_id_salt("map-style").width(118.0).selected_text(map.name()).show_ui(ui, |ui| {
+            for style in MapStyle::ALL {
+                ui.selectable_value(map, style, style.name());
+            }
+        });
+        if ui.button("Fit track").clicked() {
             t.camera = None;
         }
+        t.charts_button(ui);
         if t.three_d {
             ui.label("Height");
             egui::ComboBox::from_id_salt("height").width(56.0).selected_text(format!("{}×", t.height_scale)).show_ui(ui, |ui| {
@@ -100,105 +128,172 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, tiles: &mut TileStore, map: &
         }
     });
     ui.horizontal_wrapped(|ui| {
-        for (name, _) in &a.summary.modes {
-            let Some(m) = a.modes.iter().find(|m| m.name == *name) else { continue };
+        for (i, (name, _)) in a.summary.modes.iter().enumerate() {
             let (rect, _) = ui.allocate_exact_size(vec2(14.0, 12.0), Sense::hover());
-            ui.painter().rect_filled(rect.shrink2(vec2(0.0, 4.0)), 2.0, theme::series(mode_slot(&a.modes, m.number), dark));
+            ui.painter().rect_filled(rect.shrink2(vec2(0.0, 4.0)), 2.0, theme::series(i, dark));
             ui.label(name);
         }
-        ui.colored_label(theme::critical(), "✖");
-        ui.label("Error");
+        if a.summary.errors > 0 {
+            ui.colored_label(theme::critical(), "✖ Error");
+        }
+        if a.track.gaps().next().is_some() {
+            ui.colored_label(theme::series(3, dark), "○ GPS gap");
+        }
     });
-    ui.horizontal(|ui| {
-        if ui.button(if t.playing { "⏸" } else { "▶" }).on_hover_text("Play the flight").clicked() {
-            t.playing = !t.playing;
-            if t.playing && *cursor >= log.duration - 0.01 {
-                *cursor = points[0].time;
+    playback(ui, doc);
+    let size = ui.available_size();
+    if doc.track.charts && size.x >= 720.0 {
+        egui::Panel::right("replay-charts")
+            .default_size(size.x * 0.45)
+            .size_range(320.0..=size.x - 330.0)
+            .show(ui, |ui| plots::replay(ui, doc));
+        canvas(ui, doc, tiles, *map);
+    } else if doc.track.charts {
+        let height = (size.y * 0.46).max(160.0);
+        egui::ScrollArea::vertical().id_salt("stacked-replay").auto_shrink(false).show(ui, |ui| {
+            ui.allocate_ui(vec2(ui.available_width(), height), |ui| canvas(ui, doc, tiles, *map));
+            ui.separator();
+            ui.allocate_ui(vec2(ui.available_width(), (size.y - height - 16.0).max(240.0)), |ui| {
+                plots::replay(ui, doc);
+            });
+        });
+    } else {
+        canvas(ui, doc, tiles, *map);
+    }
+    *map != before
+}
+
+fn step(points: &[TrackPoint], time: f64, forward: bool, duration: f64) -> f64 {
+    if points.is_empty() {
+        return (time + if forward { 1.0 / 30.0 } else { -1.0 / 30.0 }).clamp(0.0, duration);
+    }
+    if forward {
+        let i = points.partition_point(|p| p.time <= time);
+        points.get(i).map_or(duration, |p| p.time)
+    } else {
+        let i = points.partition_point(|p| p.time < time);
+        i.checked_sub(1).map_or(0.0, |i| points[i].time)
+    }
+}
+
+fn playback(ui: &mut egui::Ui, doc: &mut Document) {
+    let Document { analysis: a, track: t, cursor, log, .. } = doc;
+    let duration = log.duration;
+    let width = ui.available_width();
+    ui.horizontal_wrapped(|ui| {
+        if ui.add(theme::primary(if t.playing { "Pause" } else { "Play" })).clicked() {
+            if t.playing {
+                t.pause();
+            } else {
+                if *cursor >= duration {
+                    *cursor = 0.0;
+                }
+                t.playing = true;
             }
         }
-        egui::ComboBox::from_id_salt("speed").width(56.0).selected_text(format!("{}×", t.speed)).show_ui(ui, |ui| {
+        for (name, forward) in [("Prev", false), ("Next", true)] {
+            let hint = if a.track.points.is_empty() { "Step 1/30 second" } else { "Step one recorded GPS fix" };
+            if ui.button(name).on_hover_text(hint).clicked() {
+                t.pause();
+                *cursor = step(&a.track.points, *cursor, forward, duration);
+            }
+        }
+        egui::ComboBox::from_id_salt("speed").width(66.0).selected_text(format!("{}×", t.speed)).show_ui(ui, |ui| {
             for s in SPEEDS {
                 ui.selectable_value(&mut t.speed, s, format!("{s}×"));
             }
         });
-        ui.spacing_mut().slider_width = (ui.available_width() - 80.0).max(60.0);
-        let slider = egui::Slider::new(cursor, 0.0..=log.duration.max(0.001));
-        ui.add(slider.custom_formatter(|v, _| clock(v)).step_by(0.0));
+        ui.monospace(format!("{} / {}", clock_ms(*cursor), clock(duration)));
+        let remaining = ui.available_size_before_wrap().x;
+        ui.spacing_mut().slider_width = if remaining >= 110.0 { remaining } else { width };
+        if ui.add(egui::Slider::new(cursor, 0.0..=duration).show_value(false)).changed() {
+            t.pause();
+        }
     });
     if t.playing {
         *cursor += ui.input(|i| i.stable_dt.min(0.1)) as f64 * t.speed;
-        if *cursor >= log.duration {
-            *cursor = log.duration;
-            t.playing = false;
+        let end = t.stop_at.unwrap_or(duration);
+        if *cursor >= end {
+            *cursor = end;
+            t.pause();
         }
         ui.ctx().request_repaint();
     }
+}
 
-    let size = vec2(ui.available_width(), (ui.available_height() - 20.0).max(160.0));
+fn canvas(ui: &mut egui::Ui, doc: &mut Document, tiles: &mut TileStore, map: MapStyle) {
+    let Document { analysis: a, track: t, cursor, .. } = doc;
+    let points = &a.track.points;
+    let dark = ui.visuals().dark_mode;
+    let home = a.track.home_at(*cursor);
+    let size = vec2(ui.available_width(), (ui.available_height() - 24.0).max(132.0));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let (center, dims) = ((rect.center().x as f64, rect.center().y as f64), (rect.width() as f64, rect.height() as f64));
-    let mut cam = t.camera.unwrap_or_else(|| fit(points, a.track.home, t.three_d, t.height_scale, dims.0 / dims.1));
+    let mut cam = t.camera.unwrap_or_else(|| fit(points, home, t.three_d, t.height_scale, dims.0 / dims.1));
+    let previous = cam;
     let mut view = cam.view(center, dims);
     navigate(ui, &response, &mut cam, &mut view, t.three_d, center, dims);
     // Keep following the window size until the user moves the view.
-    if t.camera.is_some() || cam != fit(points, a.track.home, t.three_d, t.height_scale, dims.0 / dims.1) {
+    if cam != previous {
         t.camera = Some(cam);
     }
 
     let painter = ui.painter_at(rect);
-    let scene = Scene { view, painter: &painter, three_d: t.three_d, scale: t.height_scale, ink: ui.visuals().text_color(), dark, map: *map };
-    painter.rect_filled(rect, 0.0, if t.three_d && dark { Color32::from_rgb(9, 15, 28) } else if t.three_d { Color32::from_rgb(222, 234, 246) } else { ui.visuals().extreme_bg_color });
-    if *map == MapStyle::Offline {
-        tiles.update(ui.ctx(), *map, &[]);
+    let scene = Scene { view, painter: &painter, three_d: t.three_d, scale: t.height_scale, ink: ui.visuals().text_color(), dark, map };
+    let zenith = if dark { Color32::from_rgb(23, 46, 73) } else { Color32::from_rgb(204, 227, 249) };
+    let mut background = Mesh::default();
+    for pos in [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()] {
+        let sky = t.three_d && pos.y == rect.top();
+        background.colored_vertex(pos, if sky { zenith } else { ui.visuals().extreme_bg_color });
+    }
+    background.add_triangle(0, 1, 2);
+    background.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(background));
+    if map == MapStyle::Offline {
+        tiles.update(ui.ctx(), map, &[]);
         scene.ground_grid(&cam, rect);
     } else {
         scene.ground_map(ui.ctx(), &cam, a, tiles, rect);
     }
     scene.track(a);
-    scene.places(a);
-
-    let index = points.partition_point(|p| p.time <= *cursor);
-    let here = position_at(points, index, *cursor);
-    let at = |s: &Series| s.at(*cursor).filter(|v| v.is_finite()).unwrap_or(0.0);
-    scene.vehicle(&here, at(&t.roll), at(&t.pitch), at(&t.yaw), a.summary.vehicle);
-
-    let home = a.track.home.unwrap_or([0.0, 0.0]);
+    scene.places(a, home);
     let mode = a.mode_at(*cursor).map_or("", |m| m.name.as_str());
-    let from = if a.track.home.is_some() { "home" } else { "first fix" };
-    let away = (here.east - home[0]).hypot(here.north - home[1]);
-    scene.badge(rect.left_top() + vec2(8.0, 8.0), Align2::LEFT_TOP, &format!("{}  {mode}\n{:.1} m high, {away:.0} m from {from}", clock_ms(*cursor), (here.up * 10.0).round() / 10.0 + 0.0), 13.0);
+    let detail = if let Some(here) = a.track.position_at(*cursor) {
+        let at = |s: &Series| s.at(*cursor).filter(|v| v.is_finite()).unwrap_or(0.0);
+        scene.vehicle(&here, at(&t.roll), at(&t.pitch), at(&t.yaw), a.summary.vehicle);
+        let from = if home.is_some() { "home" } else { "first fix" };
+        let [east, north] = home.unwrap_or_default();
+        let away = (here.east - east).hypot(here.north - north);
+        format!("{:.1} m high, {away:.0} m from {from}", (here.up * 10.0).round() / 10.0 + 0.0)
+    } else {
+        "No GPS fix at this time".to_string()
+    };
+    scene.badge(rect.left_top() + vec2(8.0, 8.0), Align2::LEFT_TOP, &format!("{}  {mode}\n{detail}", clock_ms(*cursor)), 13.0);
     scene.compass(rect, cam.yaw);
     scene.scale_bar(rect, &cam);
-    if *map != MapStyle::Offline {
+    painter.rect_stroke(rect, 0, theme::border(ui), egui::StrokeKind::Inside);
+    if map != MapStyle::Offline {
         scene.badge(rect.right_bottom() - vec2(6.0, 6.0), Align2::RIGHT_BOTTOM, map.credit(), 10.5);
         if let Some(p) = &tiles.problem {
             scene.badge(rect.center_bottom() - vec2(0.0, 34.0), Align2::CENTER_BOTTOM, p, 12.0);
         }
     }
 
-    // Pointing at the track selects that moment.
-    if let Some(pos) = response.hover_pos().filter(|_| !response.dragged() && !t.playing) {
+    if let Some(pos) = response.hover_pos().filter(|_| !response.dragged() && !t.playing && (!t.charts || response.clicked())) {
         let distance = |p: &TrackPoint| scene.point(scene.lift(p)).map_or(f32::MAX, |q| q.distance(pos));
-        if let Some((d, p)) = points.iter().map(|p| (distance(p), p)).min_by(|a, b| a.0.total_cmp(&b.0)) {
-            if d < 12.0 {
-                *cursor = p.time;
-            }
+        if let Some((d, p)) = points.iter().map(|p| (distance(p), p)).min_by(|a, b| a.0.total_cmp(&b.0))
+            && d < 12.0 && *cursor != p.time
+        {
+            *cursor = p.time;
+            ui.ctx().request_repaint();
         }
     }
-    let note = match (*map, t.three_d) {
+    let note = match (map, t.three_d) {
         (MapStyle::Offline, _) => "Nothing is downloaded. Choosing a map fetches pictures from OpenStreetMap or Esri, which shows them the area of the flight, not the log.".to_string(),
         (_, true) => "Drag to turn, Shift-drag or right-drag to move, scroll to zoom. The ground is drawn flat at home height.".to_string(),
         (_, false) => "Drag to move, scroll or pinch to zoom. Map pictures are kept on this computer for reuse.".to_string(),
     };
-    ui.add(egui::Label::new(RichText::new(note).small().weak()).truncate());
-    *map != before
-}
-
-fn position_at(points: &[TrackPoint], i: usize, t: f64) -> TrackPoint {
-    let (a, b) = (points[i.saturating_sub(1)], points[i.min(points.len() - 1)]);
-    let k = if b.time > a.time { ((t - a.time) / (b.time - a.time)).clamp(0.0, 1.0) } else { 0.0 };
-    let mix = |x: f64, y: f64| x + (y - x) * k;
-    TrackPoint { time: t, east: mix(a.east, b.east), north: mix(a.north, b.north), up: mix(a.up, b.up) }
+    ui.add(egui::Label::new(RichText::new(&note).small().weak()).truncate()).on_hover_text(note);
 }
 
 fn navigate(ui: &egui::Ui, r: &egui::Response, cam: &mut Camera, view: &mut View, three_d: bool, center: (f64, f64), dims: (f64, f64)) {
@@ -339,7 +434,28 @@ impl Scene<'_> {
     }
 
     fn track(&self, a: &Analysis) {
-        let points = &a.track.points;
+        for run in a.track.points.chunk_by(|_, p| !p.gap_before) {
+            self.track_run(a, run);
+        }
+        for (from, to) in a.track.gaps() {
+            for point in [from, to] {
+                if let Some(p) = self.point(self.lift(point)) {
+                    self.painter.circle(p, 5.0, Color32::from_black_alpha(150), Stroke::new(2.0, theme::series(3, self.dark)));
+                }
+            }
+        }
+        for item in a.incidents.iter().filter(|i| i.severity == Severity::Error) {
+            let Some(here) = a.track.position_at(item.time) else { continue };
+            if let Some(p) = self.point(self.lift(&here)) {
+                self.painter.circle_filled(p, 7.0, Color32::from_black_alpha(180));
+                for d in [vec2(3.5, 3.5), vec2(3.5, -3.5)] {
+                    self.painter.line_segment([p - d, p + d], Stroke::new(2.5, theme::series(7, true)));
+                }
+            }
+        }
+    }
+
+    fn track_run(&self, a: &Analysis, points: &[TrackPoint]) {
         // One piece per flight mode, each reaching to where the next begins.
         let mut pieces = Vec::new();
         let mut start = 0;
@@ -355,14 +471,18 @@ impl Scene<'_> {
             let shade = if self.map.photo() { Color32::from_black_alpha(130) } else { self.ink.gamma_multiply(0.35) };
             self.line(points.iter().map(|p| [p.east, p.north, 0.0]), Stroke::new(1.5, shade));
             for (mode, piece) in &pieces {
-                let fill = color(*mode).gamma_multiply(0.11);
+                let fill = color(*mode).gamma_multiply(0.23);
+                let floor = color(*mode).gamma_multiply(0.025);
                 let mut mesh = Mesh::default();
                 for pair in piece.windows(2) {
                     let (p, q) = (self.lift(&pair[0]), self.lift(&pair[1]));
                     let corners = [p, q, [q[0], q[1], 0.0], [p[0], p[1], 0.0]].map(|c| self.point(c));
                     if let [Some(a), Some(b), Some(c), Some(d)] = corners {
                         let i = mesh.vertices.len() as u32;
-                        [a, b, c, d].iter().for_each(|v| mesh.colored_vertex(*v, fill));
+                        mesh.colored_vertex(a, fill);
+                        mesh.colored_vertex(b, fill);
+                        mesh.colored_vertex(c, floor);
+                        mesh.colored_vertex(d, floor);
                         mesh.add_triangle(i, i + 1, i + 2);
                         mesh.add_triangle(i, i + 2, i + 3);
                     }
@@ -375,26 +495,17 @@ impl Scene<'_> {
             self.line(points.iter().map(|p| self.lift(p)), Stroke::new(5.5, edge));
         }
         for (mode, piece) in &pieces {
-            self.line(piece.iter().map(|p| self.lift(p)), Stroke::new(2.8, color(*mode)));
-        }
-        for e in a.events.iter().filter(|e| e.severity == Severity::Error && e.time >= points[0].time) {
-            let i = points.partition_point(|p| p.time <= e.time);
-            if let Some(p) = self.point(self.lift(&position_at(points, i, e.time))) {
-                let cross = |width, color| {
-                    for d in [vec2(5.0, 5.0), vec2(5.0, -5.0)] {
-                        self.painter.line_segment([p - d, p + d], Stroke::new(width, color));
-                    }
-                };
-                cross(5.0, Color32::WHITE);
-                cross(2.5, theme::critical());
+            if self.map == MapStyle::Offline {
+                self.line(piece.iter().map(|p| self.lift(p)), Stroke::new(7.0, color(*mode).gamma_multiply(0.13)));
             }
+            self.line(piece.iter().map(|p| self.lift(p)), Stroke::new(2.8, color(*mode)));
         }
     }
 
-    fn places(&self, a: &Analysis) {
+    fn places(&self, a: &Analysis, home: Option<[f64; 2]>) {
         let (first, last) = (a.track.points[0], a.track.points[a.track.points.len() - 1]);
         let mut used: Vec<Pos2> = Vec::new();
-        let home = a.track.home.map(|h| [h[0], h[1], 0.0]);
+        let home = home.map(|h| [h[0], h[1], 0.0]);
         for (place, name) in [(home, "Home"), (Some(self.lift(&last)), "End"), (Some(self.lift(&first)), "Start")] {
             let Some(p) = place.and_then(|p| self.point(p)) else { continue };
             self.painter.circle(p, 5.0, Color32::WHITE, Stroke::new(2.0, Color32::BLACK));
@@ -423,8 +534,16 @@ impl Scene<'_> {
             self.line(points.iter().copied(), Stroke::new(width + 3.0, Color32::from_black_alpha(200)));
             self.line(points.iter().copied(), Stroke::new(width, color));
         };
+        if let Some(center) = self.point(at) {
+            self.painter.circle_filled(center, 28.0, Color32::from_black_alpha(50));
+            self.painter.circle_stroke(center, 28.0, Stroke::new(1.0, Color32::from_white_alpha(100)));
+        }
         if self.three_d {
-            self.line([at, [at[0], at[1], 0.0]].into_iter(), Stroke::new(1.5, Color32::WHITE));
+            let ground = [at[0], at[1], 0.0];
+            self.line([at, ground].into_iter(), Stroke::new(1.5, self.ink));
+            if let Some(p) = self.point(ground) {
+                self.painter.circle_filled(p, 3.0, self.ink);
+            }
         }
         let front = Color32::from_rgb(255, 90, 70);
         if kind == Vehicle::Plane {
@@ -478,5 +597,32 @@ impl Scene<'_> {
             self.painter.line_segment([a, b], Stroke::new(w, c));
         }
         self.badge(a - vec2(2.0, 6.0), Align2::LEFT_BOTTOM, &label, 12.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replaying_an_incident_respects_the_closed_chart_panel() {
+        let mut track = TrackView::new(&Log::default());
+        track.charts = false;
+        track.replay(10.0, 60.0);
+        assert!(track.playing);
+        assert!(!track.charts);
+    }
+
+    #[test]
+    fn stepping_uses_distinct_recorded_fixes_across_gaps_and_stops_at_the_ends() {
+        let points = [0.2, 0.4, 0.4, 4.8].map(|time| TrackPoint {
+            time, east: 0.0, north: 0.0, up: 0.0, gap_before: time == 4.8,
+        });
+        assert_eq!(step(&points, 0.4, true, 5.0), 4.8);
+        assert_eq!(step(&points, 4.8, false, 5.0), 0.4);
+        assert_eq!(step(&points, 0.4, false, 5.0), 0.2);
+        assert_eq!(step(&points, 0.0, false, 5.0), 0.0);
+        assert_eq!(step(&points, 5.0, true, 5.0), 5.0);
+        assert_eq!(step(&[], 0.99, true, 1.0), 1.0);
     }
 }

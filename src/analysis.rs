@@ -2,6 +2,7 @@
 
 use crate::dataflash::Log;
 use crate::decode::{self, Severity, Vehicle};
+use crate::diagnostics::{Code, Incident, incidents};
 use crate::geo::Frame;
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
@@ -24,12 +25,21 @@ pub struct Summary {
     pub armed_inferred: bool,
     pub modes: Vec<(String, f64)>,
     pub batteries: Vec<Battery>,
+    pub vibration: Vec<Vibration>,
     /// Metres, and the field it came from.
     pub max_altitude: Option<(f64, String)>,
     pub max_distance: Option<f64>,
     pub max_speed: Option<f64>,
     pub min_link_quality: Option<f64>,
     pub errors: usize,
+    pub incidents: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Vibration {
+    pub instance: i64,
+    /// Largest absolute vibration per axis, in m/s².
+    pub peaks: [Option<f64>; 3],
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,6 +70,7 @@ pub struct Event {
     pub time: f64,
     /// Source record type: MSG, ERR, EV, MODE or ARM.
     pub kind: &'static str,
+    pub code: Code,
     pub text: String,
     pub severity: Severity,
 }
@@ -72,15 +83,49 @@ pub struct TrackPoint {
     pub north: f64,
     /// Metres above home (or above the first fix when only GPS height exists).
     pub up: f64,
+    /// A reported loss of fix or a recording gap separates this point from its predecessor.
+    pub gap_before: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Track {
     pub points: Vec<TrackPoint>,
-    /// Home position in track coordinates, when the log recorded one.
-    pub home: Option<[f64; 2]>,
+    /// Home positions in track coordinates, in order of recording.
+    pub homes: Vec<(f64, [f64; 2])>,
     /// Where the track's (0, 0) is on Earth.
     pub frame: Frame,
+}
+
+impl Track {
+    pub fn home_at(&self, time: f64) -> Option<[f64; 2]> {
+        let i = self.homes.partition_point(|h| h.0 <= time);
+        self.homes.get(i.saturating_sub(1)).map(|h| h.1)
+    }
+
+    pub fn gaps(&self) -> impl Iterator<Item = (&TrackPoint, &TrackPoint)> {
+        self.points.windows(2).filter(|p| p[1].gap_before).map(|p| (&p[0], &p[1]))
+    }
+
+    pub fn position_at(&self, time: f64) -> Option<TrackPoint> {
+        let i = self.points.partition_point(|p| p.time <= time);
+        let a = self.points[i.checked_sub(1)?];
+        if a.time == time {
+            return Some(a);
+        }
+        let b = self.points.get(i)?;
+        if b.gap_before {
+            return None;
+        }
+        let k = (time - a.time) / (b.time - a.time);
+        let mix = |x: f64, y: f64| x + (y - x) * k;
+        Some(TrackPoint {
+            time,
+            east: mix(a.east, b.east),
+            north: mix(a.north, b.north),
+            up: mix(a.up, b.up),
+            gap_before: false,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,6 +142,7 @@ pub struct Analysis {
     pub modes: Vec<ModeSpan>,
     pub armed: Vec<Span>,
     pub events: Vec<Event>,
+    pub incidents: Vec<Incident>,
     pub track: Track,
     pub params: Vec<Param>,
 }
@@ -108,6 +154,7 @@ impl Analysis {
         let modes = modes(log, vehicle);
         let (armed, armed_inferred) = armed(log, &params);
         let events = events(log, vehicle);
+        let incidents = incidents(log, &events, vehicle);
         let (track, max_distance) = track(log, vehicle);
         let mut mode_times: Vec<(String, f64)> = Vec::new();
         for m in &modes {
@@ -127,6 +174,7 @@ impl Analysis {
             armed_inferred,
             modes: mode_times,
             batteries: batteries(log, &armed),
+            vibration: vibration(log),
             max_altitude: max_altitude(log, vehicle),
             max_distance,
             max_speed: log
@@ -136,8 +184,9 @@ impl Analysis {
                 .reduce(f64::max),
             min_link_quality: finite(log, "RSSI", None, "RXLQ").map(|p| p[1]).reduce(f64::min),
             errors: events.iter().filter(|e| e.severity == Severity::Error).count(),
+            incidents: incidents.len(),
         };
-        Analysis { summary, modes, armed, events, track, params }
+        Analysis { summary, modes, armed, events, incidents, track, params }
     }
 
     pub fn mode_at(&self, t: f64) -> Option<&ModeSpan> {
@@ -252,32 +301,33 @@ fn armed(log: &Log, params: &[Param]) -> (Vec<Span>, bool) {
 
 fn events(log: &Log, vehicle: Vehicle) -> Vec<Event> {
     let mut out = Vec::new();
-    let mut push = |time: Option<f64>, kind, text: String, severity| {
+    let mut push = |time: Option<f64>, kind, code, text: String, severity| {
         if let Some(time) = time {
-            out.push(Event { time, kind, text, severity });
+            out.push(Event { time, kind, code, text, severity });
         }
     };
     for r in log.rows("MSG") {
         let text = r.text("Message").unwrap_or_default();
-        push(r.time(), "MSG", text, Severity::Info);
+        push(r.time(), "MSG", Code::Other, text, Severity::Info);
     }
     for r in log.rows("ERR") {
         let (Some(s), Some(c)) = (r.num("Subsys"), r.num("ECode")) else { continue };
         let (text, severity) = decode::error_text(vehicle, s as i64, c as i64);
-        push(r.time(), "ERR", text, severity);
+        push(r.time(), "ERR", Code::Error { subsystem: s as i64, code: c as i64 }, text, severity);
     }
     for r in log.rows("EV") {
         let Some(id) = r.num("Id").map(|v| v as i64) else { continue };
         let (text, severity) =
             decode::event_name(id).map_or((format!("Event {id}"), Severity::Info), |(t, s)| (t.to_string(), s));
-        push(r.time(), "EV", text, severity);
+        push(r.time(), "EV", Code::Event(id), text, severity);
     }
     for r in log.rows("MODE") {
         let Some(n) = r.num("ModeNum").or_else(|| r.num("Mode")) else { continue };
         let reason = r.num("Rsn").map_or(0, |v| v as i64);
         let why = decode::mode_reason(reason).map_or(String::new(), |w| format!(" ({w})"));
         let severity = if matches!(reason, 3..=7 | 10 | 11 | 19 | 25 | 29 | 50 | 51) { Severity::Warning } else { Severity::Info };
-        push(r.time(), "MODE", format!("{}{why}", decode::mode_name(vehicle, n as i64)), severity);
+        let code = Code::Mode { number: n as i64, reason };
+        push(r.time(), "MODE", code, format!("{}{why}", decode::mode_name(vehicle, n as i64)), severity);
     }
     for r in log.rows("ARM") {
         let on = r.num("ArmState").is_some_and(|v| v != 0.0);
@@ -288,10 +338,25 @@ fn events(log: &Log, vehicle: Vehicle) -> Vec<Event> {
         if r.num("Forced").is_some_and(|v| v != 0.0) {
             text += ", forced";
         }
-        push(r.time(), "ARM", text, Severity::Info);
+        push(r.time(), "ARM", Code::Other, text, Severity::Info);
     }
     out.sort_by(|a, b| a.time.total_cmp(&b.time));
     out
+}
+
+fn vibration(log: &Log) -> Vec<Vibration> {
+    let mut sensors = BTreeMap::new();
+    for row in log.rows("VIBE") {
+        let sensor = row.format.instance.map(|i| row.format.fields[i].name.as_str()).unwrap_or("IMU");
+        let instance = row.num(sensor).unwrap_or(0.0) as i64;
+        let v = sensors.entry(instance).or_insert(Vibration { instance, peaks: [None; 3] });
+        for (peak, name) in v.peaks.iter_mut().zip(["VibeX", "VibeY", "VibeZ"]) {
+            if let Some(x) = row.num(name).filter(|v| v.is_finite()) {
+                *peak = Some(peak.map_or(x.abs(), |p| p.max(x.abs())));
+            }
+        }
+    }
+    sensors.into_values().filter(|v| v.peaks.iter().any(Option::is_some)).collect()
 }
 
 fn batteries(log: &Log, armed: &[Span]) -> Vec<Battery> {
@@ -376,16 +441,21 @@ fn params(log: &Log) -> Vec<Param> {
 
 /// The GPS track in metres, and the furthest distance from home (or from the first fix).
 fn track(log: &Log, vehicle: Vehicle) -> (Track, Option<f64>) {
-    let first_gps = log.instances("GPS").first().copied();
+    let instance = log.format("GPS").and_then(|f| f.instance.map(|i| f.fields[i].name.as_str())).unwrap_or("I");
+    let first_gps = log.rows("GPS").filter_map(|r| r.num(instance)).min_by(f64::total_cmp);
     let usable = |lat: f64, lon: f64| lat.abs() <= 90.0 && lon.abs() <= 180.0 && (lat != 0.0 || lon != 0.0);
-    let fixes: Vec<(f64, f64, f64)> = log
+    let mut samples: Vec<_> = log
         .rows("GPS")
-        .filter(|r| r.num("Status").is_none_or(|s| s >= 3.0))
-        .filter(|r| first_gps.is_none() || r.num("I").is_none() || r.num("I") == first_gps.map(|i| i as f64))
-        .filter_map(|r| Some((r.time()?, r.num("Lat")?, r.num("Lng")?)))
-        .filter(|p| usable(p.1, p.2))
+        .filter(|r| r.num(instance) == first_gps)
+        .filter_map(|r| {
+            let fix = r.num("Lat").zip(r.num("Lng")).filter(|&(lat, lon)| {
+                r.num("Status").is_none_or(|s| s >= 3.0) && usable(lat, lon)
+            });
+            Some((r.time()?, fix))
+        })
         .collect();
-    let Some(first) = fixes.first() else { return (Track::default(), None) };
+    samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let Some(first) = samples.iter().find_map(|s| s.1) else { return (Track::default(), None) };
     // ORGN type 1 is the home position, which may move (for example when arming again).
     let homes: Vec<(f64, f64, f64)> = log
         .rows("ORGN")
@@ -393,23 +463,30 @@ fn track(log: &Log, vehicle: Vehicle) -> (Track, Option<f64>) {
         .filter_map(|r| Some((r.time()?, r.num("Lat")?, r.num("Lng")?)))
         .filter(|p| usable(p.1, p.2))
         .collect();
-    let (lat, lon) = homes.first().map_or((first.1, first.2), |h| (h.1, h.2));
+    let (lat, lon) = homes.first().map_or(first, |h| (h.1, h.2));
     let frame = Frame { lat, lon };
-    let local = |lat, lon| frame.to_local(lat, lon);
+    let mut track = Track { frame, ..Default::default() };
+    for (time, lat, lon) in homes {
+        let (east, north) = frame.to_local(lat, lon);
+        track.homes.push((time, [east, north]));
+    }
+    track.homes.sort_by(|a, b| a.0.total_cmp(&b.0));
     let heights = heights(log, vehicle);
     let mut furthest: f64 = 0.0;
-    let points = fixes
-        .iter()
-        .map(|&(time, lat, lon)| {
-            let (east, north) = local(lat, lon);
-            let home = homes.iter().rev().find(|h| h.0 <= time).or(homes.first());
-            let (he, hn) = home.map_or((0.0, 0.0), |h| local(h.1, h.2));
-            furthest = furthest.max((east - he).hypot(north - hn));
-            TrackPoint { time, east, north, up: interpolate(&heights, time) }
-        })
-        .collect();
-    let home = homes.last().map(|h| local(h.1, h.2)).map(|(e, n)| [e, n]);
-    (Track { points, home, frame }, Some(furthest))
+    let mut lost = false;
+    for (time, fix) in samples {
+        let Some((lat, lon)) = fix else {
+            lost = true;
+            continue;
+        };
+        let (east, north) = frame.to_local(lat, lon);
+        let [he, hn] = track.home_at(time).unwrap_or_default();
+        furthest = furthest.max((east - he).hypot(north - hn));
+        let gap_before = track.points.last().is_some_and(|p| lost || time - p.time > 2.0);
+        track.points.push(TrackPoint { time, east, north, up: interpolate(&heights, time), gap_before });
+        lost = false;
+    }
+    (track, Some(furthest))
 }
 
 /// "5:29" or "1:02:03"
@@ -427,6 +504,56 @@ pub fn clock_ms(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dataflash::test_data::{fmt, msg, pad};
+
+    #[test]
+    fn diagnostics_keep_evidence_and_only_link_matching_faults_until_recovery() {
+        let mut data = fmt(1, 71, "MSG", "IZ", "TimeMS,Message");
+        data.extend(fmt(2, 9, "ERR", "IBB", "TimeMS,Subsys,ECode"));
+        data.extend(fmt(3, 9, "MODE", "IBB", "TimeMS,ModeNum,Rsn"));
+        data.extend(fmt(4, 8, "RSSI", "IB", "TimeMS,RXLQ"));
+        data.extend(msg(1, &[&0u32.to_le_bytes(), &pad("ArduCopter V4.6", 64)]));
+        data.extend(msg(4, &[&995u32.to_le_bytes(), &[8]]));
+        data.extend(msg(4, &[&1020u32.to_le_bytes(), &[97]]));
+        for (id, ms, fields) in [
+            (2, 1000u32, [2, 2]),
+            (2, 1001, [6, 1]),
+            (2, 1002, [5, 1]),
+            (3, 1003, [6, 3]),
+            (2, 1010, [5, 0]),
+            (2, 1100, [5, 1]),
+            (2, 3000, [5, 1]),
+        ] {
+            data.extend(msg(id, &[&ms.to_le_bytes(), &fields]));
+        }
+        let a = Analysis::new(&Log::parse(data).unwrap());
+        assert_eq!((a.summary.incidents, a.summary.errors), (4, 5));
+        let first = &a.incidents[0];
+        assert_eq!(first.records, [1, 3, 4]);
+        assert!(first.explanation.contains("Return to Launch"));
+        assert!(first.readings[0].contains("8 at 0:00.995"));
+        assert!(a.incidents[3].readings.is_empty());
+        assert_eq!(a.events[first.records[0]].code.preset(), Some("RC signal"));
+        assert_eq!(a.events[a.incidents[1].records[0]].code.preset(), Some("Battery"));
+        assert!(!a.incidents[2].explanation.contains("Return to Launch"));
+    }
+
+    #[test]
+    fn replay_never_invents_positions_during_fix_loss_or_a_log_gap() {
+        let mut data = fmt(1, 16, "GPS", "IBLL", "TimeMS,Status,Lat,Lng");
+        for (ms, status) in [(0u32, 3), (200, 3), (300, 2), (400, 3), (3500, 3)] {
+            data.extend(msg(1, &[&ms.to_le_bytes(), &[status], &100_000_000i32.to_le_bytes(), &ms.to_le_bytes()]));
+        }
+        let track = Analysis::new(&Log::parse(data).unwrap()).track;
+        assert_eq!(track.gaps().count(), 2);
+        assert!(track.position_at(0.1).unwrap().east > 0.0);
+        for t in [-0.1, 0.3, 1.0, 3.6] {
+            assert!(track.position_at(t).is_none(), "unexpected position at {t}");
+        }
+        for point in &track.points {
+            assert_eq!(track.position_at(point.time), Some(*point));
+        }
+    }
 
     #[test]
     fn interpolation_holds_at_the_ends() {
