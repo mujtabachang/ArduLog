@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 assets = Path(__file__).parent.parent / "assets"
 K = 3  # drawn larger, then reduced for smooth edges
-N = 824  # Apple's icon shape: an 824 px rounded square centred on a 1024 px canvas
+N = 824  # size of the drawing; the shape fills the picture, or recent macOS puts it on a grey plate
 
 
 def mix(stops, t):
@@ -66,9 +66,6 @@ art.alpha_composite(quad)
 mask = Image.new("L", art.size)
 ImageDraw.Draw(mask).rounded_rectangle((0, 0, N * K - 1, N * K - 1), 185 * K, fill=255)
 art.putalpha(mask)
-art = art.resize((N, N), Image.LANCZOS)
-full = Image.new("RGBA", (1024, 1024))
-full.paste(art, (100, 100))
-full.save(assets / "icon.png", optimize=True)
+art.resize((1024, 1024), Image.LANCZOS).save(assets / "icon.png", optimize=True)
 art.resize((128, 128), Image.LANCZOS).save(assets / "icon-small.png", optimize=True)
 art.resize((256, 256), Image.LANCZOS).save(assets / "icon.ico")  # Windows; holds all sizes up to 256
