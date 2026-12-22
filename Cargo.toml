@@ -1,6 +1,6 @@
 [package]
 name = "ardulog"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -28,6 +28,8 @@ dirs = "6"
 pollster = "0.4"
 ureq = "3.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Marked unmaintained in December 2026; used only by library::move_to_trash.
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

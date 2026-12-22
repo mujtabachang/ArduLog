@@ -122,6 +122,15 @@ Plug it in, open *Flight controller*, press *Connect*, tick the logs and press *
 Only one program can use the flight controller at a time. Press *Disconnect* to free it for QGroundControl or
 Mission Planner.
 
+### Delete logs
+
+**From the library:** choose *Move to Trash…* in the log's *…* menu or the *File* menu. You can get the file back from
+the Trash (the Recycle Bin on Windows). The copy on the flight controller stays.
+
+**From the flight controller:** connect and choose *Erase all…*. This is permanent. ArduPilot can only erase all its logs
+together, not single ones. ArduLog first tells you which logs are not in your library and offers to download them. If
+the logs on the card have changed since you looked, it erases nothing.
+
 ### Move around
 
 | Where | How |
@@ -134,9 +143,10 @@ Mission Planner.
 
 ## Safe and private
 
-**It only reads your flight controller.** ArduLog can send heartbeats, a version request, and log list and download
-requests. There is no code to write parameters, arm, or erase logs; `Request` in
-[`src/mavlink.rs`](src/mavlink.rs) is the whole list. It refuses to download while the vehicle is armed.
+**It never changes how your aircraft flies.** ArduLog can send heartbeats, a version request, and requests to list,
+download or erase logs. There is no code to write parameters or arm; `Request` in
+[`src/mavlink.rs`](src/mavlink.rs) is the whole list. Logs are erased only when you confirm it, and never while the
+vehicle is armed.
 
 **Your logs stay on your computer.** Nothing goes online unless you choose a map. Map pictures then come from
 OpenStreetMap (streets) or Esri (the others), which shows them the area you are viewing, but never the log. Your
@@ -160,7 +170,7 @@ cargo test
 python3 scripts/crosscheck.py flight.bin    # compares every field with pymavlink
 ```
 
-The banner and icon art were generated with ChatGPT.
+The banner art was generated with ChatGPT.
 
 ArduLog is an independent project and is not affiliated with ArduPilot.
 

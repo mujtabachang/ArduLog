@@ -1,4 +1,4 @@
-//! Finds a flight controller, lists its logs and downloads them, on a background thread.
+//! Finds a flight controller, lists, downloads and erases its logs, on a background thread.
 
 use crate::decode::{self, Vehicle};
 use crate::mavlink::{self, Body, Decoder, LOG_CHUNK, Message, Request};
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-const ARMED_MESSAGE: &str = "The vehicle is armed. Disarm it before downloading logs.";
+const ARMED_MESSAGE: &str = "The vehicle is armed. Disarm it before working with its logs.";
 /// Logs recorded without GPS time are dated 1980; nothing real is older than this (2010-01-01).
 const EARLIEST_REAL_DATE: u32 = 1_262_304_000;
 /// USB ids ArduPilot uses by default. Windows does not report the name the board gives itself.
@@ -78,6 +78,8 @@ pub struct RemoteLog {
 pub enum Failure {
     Cancelled,
     Armed,
+    /// The logs are not the ones the user agreed to erase. Nothing was erased.
+    Changed(Vec<RemoteLog>),
     Lost(String),
     Other(String),
 }
@@ -87,6 +89,9 @@ impl std::fmt::Display for Failure {
         match self {
             Failure::Cancelled => f.write_str("Cancelled."),
             Failure::Armed => f.write_str(ARMED_MESSAGE),
+            Failure::Changed(_) => {
+                f.write_str("The logs on the flight controller have changed, so nothing was erased. Check the list and try again.")
+            }
             Failure::Lost(m) | Failure::Other(m) => f.write_str(m),
         }
     }
@@ -224,6 +229,43 @@ impl<L: Read + Write> Session<L> {
             }
         }
         Err(Failure::Other("The flight controller did not send a complete log list. Try Refresh.".into()))
+    }
+
+    /// Permanently erases every log, after checking that they are still the ones in `confirmed`,
+    /// which the user agreed to lose. Returns what is on the card afterwards.
+    pub fn erase_logs(&mut self, confirmed: &[RemoteLog], patience: Duration) -> Result<Vec<RemoteLog>, Failure> {
+        let now = self.list_logs()?;
+        // The newest log may still be growing if the vehicle logs while disarmed.
+        let same = now.len() == confirmed.len()
+            && now.iter().zip(confirmed).enumerate().all(|(i, (a, b))| {
+                let growing = i + 1 == now.len() && a.size > b.size;
+                a.id == b.id && a.utc == b.utc && (a.size == b.size || growing)
+            });
+        if !same {
+            return Err(Failure::Changed(now));
+        }
+        self.send(Request::EraseAllLogs)?;
+        // There is no reply, and old numbers stay listed with no size until the vehicle has finished.
+        let start = Instant::now();
+        while start.elapsed() < patience {
+            let pause = Instant::now();
+            while pause.elapsed() < self.stall * 2 {
+                self.receive()?;
+            }
+            let left = match self.list_logs() {
+                Ok(l) => l,
+                Err(Failure::Other(_)) => continue, // busy erasing
+                Err(e) => return Err(e),
+            };
+            let old_remains = left.iter().any(|l| confirmed.iter().any(|c| c.id == l.id && l.size >= c.size));
+            // A vehicle that logs while disarmed starts a new log at once.
+            if !old_remains && left.len() <= 1 && left.iter().all(|l| l.size > 0) {
+                return Ok(left);
+            }
+        }
+        Err(Failure::Other(
+            "The flight controller did not confirm that the logs are erased. Press Refresh to see what is left.".into(),
+        ))
     }
 
     /// Downloads one log, asking again for any part that goes missing.
@@ -399,12 +441,17 @@ pub enum Command {
     Disconnect,
     Refresh,
     Download(Vec<RemoteLog>, PathBuf),
+    /// Erases every log, provided they are still exactly these.
+    EraseAll(Vec<RemoteLog>),
 }
 
 pub enum Update {
     Connected(VehicleInfo),
     Info(VehicleInfo),
     Listing,
+    Erasing,
+    /// All logs were erased; a `Logs` update with the new list follows.
+    Erased,
     Logs(Vec<RemoteLog>),
     Progress { id: u16, received: u32, size: u32 },
     Saved { id: u16, path: PathBuf },
@@ -470,6 +517,21 @@ fn serve<L: Read + Write>(
                 let r = download_all(s, &logs, &folder, stop, send);
                 send(Update::Idle);
                 r
+            }
+            Some(Command::EraseAll(confirmed)) => {
+                send(Update::Erasing);
+                match s.erase_logs(&confirmed, Duration::from_secs(60)) {
+                    Ok(left) => {
+                        send(Update::Erased);
+                        send(Update::Logs(left));
+                        Ok(())
+                    }
+                    Err(Failure::Changed(now)) => {
+                        send(Update::Logs(now.clone()));
+                        Err(Failure::Changed(now))
+                    }
+                    Err(e) => Err(e),
+                }
             }
             c => {
                 if matches!(c, Some(Command::Refresh)) || std::mem::take(&mut list_now) {
@@ -566,6 +628,10 @@ mod tests {
         requests: Vec<u8>,
         last_heartbeat: Option<Instant>,
         dead_from: usize,
+        ignore_erase: bool,
+        /// Lists still answered with empty old logs after an erase request, as a real vehicle does.
+        erasing: Option<usize>,
+        logs_when_disarmed: bool,
     }
 
     impl FakeVehicle {
@@ -581,6 +647,9 @@ mod tests {
                 requests: Vec::new(),
                 last_heartbeat: None,
                 dead_from: usize::MAX,
+                ignore_erase: false,
+                erasing: None,
+                logs_when_disarmed: false,
             }
         }
 
@@ -626,7 +695,19 @@ mod tests {
                     v[36..44].copy_from_slice(b"1ebd4d99");
                     self.reply(148, &v);
                 }
+                121 if !self.armed && !self.ignore_erase => {
+                    self.logs.iter_mut().for_each(Vec::clear);
+                    self.erasing = Some(2);
+                }
                 117 if !self.armed => {
+                    match &mut self.erasing {
+                        Some(0) => {
+                            self.erasing = None;
+                            self.logs = if self.logs_when_disarmed { vec![vec![0; 20]] } else { Vec::new() };
+                        }
+                        Some(n) => *n -= 1,
+                        None => {}
+                    }
                     let n = self.logs.len();
                     if n == 0 {
                         self.reply(118, &[0; 14]);
@@ -729,6 +810,53 @@ mod tests {
         let mut v = FakeVehicle::new(&[50_000]);
         v.arm_after = Some(100);
         assert_eq!(open(v).download(1, 50_000, |_| true), Err(Failure::Armed));
+    }
+
+    #[test]
+    fn erasing_waits_until_the_old_logs_are_gone() {
+        for (disarmed, want) in [(false, vec![]), (true, vec![20])] {
+            let mut v = FakeVehicle::new(&[100, 200, 300]);
+            v.logs_when_disarmed = disarmed;
+            let mut s = open(v);
+            let logs = s.list_logs().unwrap();
+            let left = s.erase_logs(&logs, Duration::from_secs(5)).unwrap();
+            assert_eq!(left.iter().map(|l| l.size).collect::<Vec<_>>(), want);
+            assert_eq!(s.link.requests.iter().filter(|r| **r == 121).count(), 1);
+        }
+    }
+
+    #[test]
+    fn nothing_is_erased_while_armed_or_if_the_logs_changed() {
+        let mut s = open(FakeVehicle::new(&[100, 200]));
+        let logs = s.list_logs().unwrap();
+        s.link.logs.push(vec![1; 50]); // a flight the user has not seen
+        assert!(matches!(s.erase_logs(&logs, Duration::from_secs(1)), Err(Failure::Changed(now)) if now.len() == 3));
+        let mut other = logs.clone();
+        other[0].size = 99; // another flight controller, or another card
+        s.link.logs.pop();
+        assert!(matches!(s.erase_logs(&other, Duration::from_secs(1)), Err(Failure::Changed(_))));
+        s.link.armed = true;
+        s.link.heartbeat();
+        s.receive().unwrap();
+        assert_eq!(s.erase_logs(&logs, Duration::from_secs(1)), Err(Failure::Armed));
+        assert!(!s.link.requests.contains(&121));
+    }
+
+    #[test]
+    fn an_ignored_erase_is_not_reported_as_done() {
+        let mut v = FakeVehicle::new(&[100, 200]);
+        v.ignore_erase = true;
+        let mut s = open(v);
+        let logs = s.list_logs().unwrap();
+        assert!(matches!(s.erase_logs(&logs, Duration::from_millis(400)), Err(Failure::Other(_))));
+    }
+
+    #[test]
+    fn listing_and_downloading_never_erase() {
+        let mut s = open(FakeVehicle::new(&[500]));
+        s.list_logs().unwrap();
+        s.download(1, 500, |_| true).unwrap();
+        assert!(!s.link.requests.contains(&121));
     }
 
     #[test]

@@ -110,6 +110,19 @@ struct Cache {
     entries: HashMap<PathBuf, Entry>,
 }
 
+/// Never deletes for good: if the system has no trash for this place, the file stays where it is.
+pub fn move_to_trash(path: &Path) -> Result<(), String> {
+    #[allow(unused_mut)]
+    let mut trash = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        // The default asks Finder to do it, which needs an extra permission from the user.
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        trash.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    trash.delete(path).map_err(|e| e.to_string())
+}
+
 /// Lists the logs in a folder, newest first. Only new or changed files are parsed.
 pub fn scan(folder: &Path) -> Result<Vec<Entry>, String> {
     if !folder.exists() {

@@ -114,6 +114,16 @@ pub fn primary(text: &str) -> egui::Button<'_> {
     egui::Button::new(egui::RichText::new(text).color(Color32::WHITE)).fill(rgb(0x1f6fd0))
 }
 
+/// A question that has to be answered before anything else.
+pub fn dialog(ctx: &egui::Context, id: &str) -> egui::Modal {
+    egui::Modal::new(egui::Id::new(id)).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(18))
+}
+
+/// An action that destroys something.
+pub fn danger(text: &str) -> egui::Button<'_> {
+    egui::Button::new(egui::RichText::new(text).color(Color32::WHITE)).fill(rgb(0xb92f30))
+}
+
 fn picture(ctx: &egui::Context, name: &'static str, bytes: &[u8]) -> TextureHandle {
     let id = egui::Id::new(name);
     if let Some(t) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {

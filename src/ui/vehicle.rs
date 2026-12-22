@@ -1,5 +1,5 @@
 use super::{date_text, reveal, size_text, theme};
-use ardulog::download::{Command, Port, RemoteLog, Update, VehicleInfo, Worker, list_ports, spawn};
+use ardulog::download::{Command, Port, RemoteLog, Update, VehicleInfo, Worker, file_stem, list_ports, spawn};
 use ardulog::library::Entry;
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -31,6 +31,9 @@ pub struct VehicleView {
     port: Option<String>,
     logs: Option<Vec<RemoteLog>>,
     listing: bool,
+    erasing: bool,
+    /// Set while asking whether to erase; true once the user accepts losing unsaved logs.
+    confirm_erase: Option<bool>,
     selected: BTreeSet<u16>,
     /// Logs still to download, including the current one.
     queue: Vec<u16>,
@@ -50,6 +53,8 @@ impl VehicleView {
             port: None,
             logs: None,
             listing: false,
+            erasing: false,
+            confirm_erase: None,
             selected: BTreeSet::new(),
             queue: Vec::new(),
             progress: None,
@@ -91,8 +96,11 @@ impl VehicleView {
                 }
                 Update::Info(i) => self.link = Link::On(i),
                 Update::Listing => self.listing = true,
+                Update::Erasing => self.erasing = true,
+                Update::Erased => self.notice = Some("Erased all logs from the flight controller".into()),
                 Update::Logs(l) => {
                     self.listing = false;
+                    self.erasing = false;
                     self.message = None;
                     self.selected.retain(|id| l.iter().any(|x| x.id == *id));
                     self.logs = Some(l);
@@ -110,6 +118,7 @@ impl VehicleView {
                 }
                 Update::Problem(m) => {
                     self.listing = false;
+                    self.erasing = false;
                     self.message = Some(m);
                 }
                 Update::Idle => {
@@ -120,6 +129,8 @@ impl VehicleView {
                     self.link = Link::Off;
                     self.logs = None;
                     self.listing = false;
+                    self.erasing = false;
+                    self.confirm_erase = None;
                     self.queue.clear();
                     self.progress = None;
                     self.message = why;
@@ -189,9 +200,9 @@ impl VehicleView {
                     }
                 });
                 ui.weak(if self.ports.iter().any(|p| p.ardupilot) {
-                    "ArduPilot found on USB. Connecting only reads from it; nothing on it is changed."
+                    "ArduPilot found on USB. Connecting does not change anything on it."
                 } else {
-                    "Plug the flight controller in with a USB data cable. Connecting only reads from it."
+                    "Plug the flight controller in with a USB data cable. Connecting does not change anything on it."
                 });
             }
             Link::Connecting => {
@@ -220,7 +231,7 @@ impl VehicleView {
                     }
                 });
                 if armed {
-                    ui.label("Logs cannot be listed or downloaded while the vehicle is armed.");
+                    ui.label("Logs cannot be listed, downloaded or erased while the vehicle is armed.");
                 }
             }
         }
@@ -228,10 +239,12 @@ impl VehicleView {
 
     fn log_list(&mut self, ui: &mut egui::Ui, library: &[Entry], folder: &Path) -> Option<PathBuf> {
         let armed = matches!(&self.link, Link::On(i) if i.armed);
-        let busy = !self.queue.is_empty();
+        let busy = !self.queue.is_empty() || self.erasing;
         let logs = self.logs.clone().unwrap_or_default();
         let saved = |l: &RemoteLog| {
-            library.iter().find(|e| e.size == l.size as u64 && e.name().starts_with(&format!("log_{}_", l.id)))
+            // Numbers are reused after erasing, so the date has to match too.
+            let stem = file_stem(l);
+            library.iter().find(|e| e.size == l.size as u64 && e.name().starts_with(&stem))
         };
         ui.horizontal_wrapped(|ui| {
             let chosen: Vec<RemoteLog> = logs.iter().filter(|l| self.selected.contains(&l.id)).copied().collect();
@@ -262,10 +275,40 @@ impl VehicleView {
                     self.send(Command::Refresh);
                 }
             });
-            if busy && ui.button("Cancel").clicked() {
+            if !self.queue.is_empty() && ui.button("Cancel").clicked() {
                 self.worker.cancel.store(true, Ordering::Relaxed);
             }
+            let erase = egui::Button::new(RichText::new("Erase all…").color(theme::critical()));
+            if ui.add_enabled(!logs.is_empty() && !busy && !armed && !self.listing, erase).clicked() {
+                self.confirm_erase = Some(false);
+            }
         });
+        if armed || busy || self.listing {
+            self.confirm_erase = None;
+        }
+        if let Some(accepted) = &mut self.confirm_erase {
+            let unsaved: Vec<RemoteLog> = logs.iter().filter(|l| saved(l).is_none()).copied().collect();
+            match ask_erase(ui.ctx(), &logs, &unsaved, accepted) {
+                Answer::Waiting => {}
+                Answer::Cancel => self.confirm_erase = None,
+                Answer::Download => {
+                    self.confirm_erase = None;
+                    self.selected = unsaved.iter().map(|l| l.id).collect();
+                    self.queue = unsaved.iter().map(|l| l.id).collect();
+                    self.message = None;
+                    self.notice = None;
+                    self.worker.cancel.store(false, Ordering::Relaxed);
+                    self.send(Command::Download(unsaved, folder.to_path_buf()));
+                }
+                Answer::Erase => {
+                    self.confirm_erase = None;
+                    self.erasing = true;
+                    self.message = None;
+                    self.notice = None;
+                    self.send(Command::EraseAll(logs.clone()));
+                }
+            }
+        }
         if let Some(p) = &self.progress {
             let part = p.received as f32 / p.size.max(1) as f32;
             let speed = p.received as f64 / p.started.elapsed().as_secs_f64().max(0.2);
@@ -279,6 +322,11 @@ impl VehicleView {
                 size_text(speed as u64),
                 left
             ));
+        } else if self.erasing {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Erasing all logs… Keep the flight controller plugged in.");
+            });
         } else if self.listing {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -354,4 +402,54 @@ impl VehicleView {
             });
         open
     }
+}
+
+enum Answer {
+    Waiting,
+    Cancel,
+    Download,
+    Erase,
+}
+
+/// Asks before erasing everything on the flight controller. Unsaved logs need a second yes.
+fn ask_erase(ctx: &egui::Context, logs: &[RemoteLog], unsaved: &[RemoteLog], accepted: &mut bool) -> Answer {
+    let mut answer = Answer::Waiting;
+    let shown = theme::dialog(ctx, "erase-logs").show(ctx, |ui| {
+        ui.set_width(410.0f32.min(ui.ctx().content_rect().width() - 60.0));
+        let total = size_text(logs.iter().map(|l| l.size as u64).sum());
+        let count = if logs.len() == 1 { "the only log".to_string() } else { format!("all {} logs", logs.len()) };
+        ui.heading(format!("Erase {count} from the flight controller?"));
+        ui.add_space(4.0);
+        ui.label(format!(
+            "This permanently deletes {total} from its memory card and cannot be undone. ArduPilot can only erase \
+             all logs together, not single ones. Copies in your library are kept."
+        ));
+        ui.add_space(6.0);
+        if unsaved.is_empty() {
+            ui.label("✔ All of them are saved in your library.");
+        } else {
+            let ids: Vec<String> = unsaved.iter().take(12).map(|l| l.id.to_string()).collect();
+            let more = if unsaved.len() > 12 { format!(" and {} more", unsaved.len() - 12) } else { String::new() };
+            let what = if unsaved.len() == 1 { "This log is" } else { "These logs are" };
+            let text = format!("⚠ {what} not in your library and would be lost: {}{more}", ids.join(", "));
+            ui.colored_label(theme::critical(), text);
+            ui.checkbox(accepted, "Erase anyway. I don't need them.");
+        }
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Cancel").clicked() {
+                answer = Answer::Cancel;
+            }
+            if !unsaved.is_empty() && ui.add(theme::primary("Download them first")).clicked() {
+                answer = Answer::Download;
+            }
+            if ui.add_enabled(unsaved.is_empty() || *accepted, theme::danger("Erase permanently")).clicked() {
+                answer = Answer::Erase;
+            }
+        });
+    });
+    if shown.should_close() && matches!(answer, Answer::Waiting) {
+        answer = Answer::Cancel;
+    }
+    answer
 }

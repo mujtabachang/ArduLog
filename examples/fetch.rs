@@ -26,7 +26,7 @@ fn main() {
             }
             Update::Idle => w.commands.send(Command::Disconnect).unwrap(),
             Update::Disconnected(why) => return println!("disconnected {why:?}"),
-            Update::Listing | Update::Progress { .. } => {}
+            Update::Listing | Update::Progress { .. } | Update::Erasing | Update::Erased => {}
         }
     }
 }

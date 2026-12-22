@@ -340,7 +340,7 @@ impl App {
             });
         });
         ui.add_space(6.0);
-        let label = if self.vehicle.connected() { "Flight controller  ●" } else { "Flight controller" };
+        let label = if self.vehicle.connected() { "Flight controller  ✔" } else { "Flight controller" };
         let wide = |ui: &egui::Ui| egui::vec2(ui.available_width(), 30.0);
         if ui.add_sized(wide(ui), egui::Button::selectable(self.show_vehicle, label)).clicked() {
             if let Some(doc) = &mut self.doc {
@@ -458,6 +458,10 @@ impl App {
                     close = true;
                     ui.close();
                 }
+                if in_library && ui.button(format!("Move to {}…", sidebar::TRASH)).clicked() {
+                    self.list.removing = Some(doc.path.clone());
+                    ui.close();
+                }
             });
             ui.menu_button("Export", |ui| {
                 ui.set_max_width(290.0);
@@ -480,10 +484,8 @@ impl App {
             });
         });
         if close {
-            self.doc = None;
             self.opening = None;
-            self.show_vehicle = true;
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Title("ArduLog".into()));
+            self.close_document();
             return;
         }
         if previous == Tab::Track && doc.tab != Tab::Track {
@@ -516,6 +518,12 @@ impl App {
         if let Some(format) = export {
             self.export(format);
         }
+    }
+
+    fn close_document(&mut self) {
+        self.doc = None;
+        self.show_vehicle = true;
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Title("ArduLog".into()));
     }
 
     fn add_to_library(&mut self) {
@@ -616,6 +624,7 @@ impl eframe::App for App {
             }
         });
         self.edit_labels(&ctx);
+        self.confirm_removal(&ctx);
         if hovering {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
             let rect = ctx.content_rect();

@@ -1,7 +1,7 @@
 use super::{App, date_text, file_name, size_text, theme};
 use ardulog::analysis::clock;
 use ardulog::decode::Vehicle;
-use ardulog::library::{Entry, Labels};
+use ardulog::library::{self, Entry, Labels};
 use eframe::egui::{self, RichText, ScrollArea, vec2};
 use std::path::PathBuf;
 
@@ -64,13 +64,18 @@ pub(super) struct LogList {
     query: String,
     filter: Filter,
     editing: Option<Edit>,
+    /// The log the user is being asked about removing.
+    pub(super) removing: Option<PathBuf>,
 }
+
+pub(super) const TRASH: &str = if cfg!(windows) { "Recycle Bin" } else { "Trash" };
 
 enum Action {
     Open,
     Favorite,
     Edit,
     Compare,
+    Remove,
 }
 
 const ROW_HEIGHT: f32 = 68.0;
@@ -162,6 +167,11 @@ fn row(ui: &mut egui::Ui, entry: &Entry, labels: &Labels, selected: bool, compar
                     action = Some(Action::Compare);
                     ui.close();
                 }
+                ui.separator();
+                if ui.button(format!("Move to {TRASH}…")).clicked() {
+                    action = Some(Action::Remove);
+                    ui.close();
+                }
             });
         });
     });
@@ -231,6 +241,7 @@ impl App {
             Action::Open if self.doc.as_ref().is_some_and(|d| d.path == path) => self.show_vehicle = false,
             Action::Open => self.open(path),
             Action::Compare => self.compare(Some(path)),
+            Action::Remove => self.list.removing = Some(path),
             Action::Favorite => {
                 labels.favorite = !labels.favorite;
                 self.settings.set_labels(path, labels);
@@ -241,6 +252,55 @@ impl App {
                     Some(Edit { path, name: labels.name, tags: labels.tags.join(", "), favorite: labels.favorite });
             }
         }
+    }
+
+    pub(super) fn confirm_removal(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.list.removing.clone() else { return };
+        let (mut remove, mut cancel) = (false, false);
+        let shown = theme::dialog(ctx, "remove-log").show(ctx, |ui| {
+            ui.set_width(360.0f32.min(ui.ctx().content_rect().width() - 60.0));
+            ui.heading(format!("Move this log to the {TRASH}?"));
+            ui.add_space(4.0);
+            if let Some(name) = self.settings.flight_name(&path) {
+                ui.strong(name);
+            }
+            ui.add(egui::Label::new(file_name(&path)).truncate());
+            ui.weak(format!(
+                "You can still get it back from the {TRASH}. Its library name and tags are removed. \
+                 Logs on the flight controller are not affected."
+            ));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                cancel = ui.button("Cancel").clicked();
+                remove = ui.add(theme::danger(&format!("Move to {TRASH}"))).clicked();
+            });
+        });
+        if remove {
+            self.remove_log(&path);
+        }
+        if remove || cancel || shown.should_close() {
+            self.list.removing = None;
+        }
+    }
+
+    fn remove_log(&mut self, path: &std::path::Path) {
+        if let Err(e) = library::move_to_trash(path) {
+            self.error = Some(format!("Could not move {} to the {TRASH}. {e}", file_name(path)));
+            return;
+        }
+        // A later log can get the same file name; it must not inherit this one's name and tags.
+        self.settings.set_labels(path.to_path_buf(), Labels::default());
+        self.save_settings();
+        if self.opening.as_deref() == Some(path) {
+            self.opening = None;
+        }
+        if self.doc.as_ref().is_some_and(|d| d.path == path) {
+            self.close_document();
+        }
+        if let Ok(list) = &mut self.library {
+            list.retain(|e| e.path != path);
+        }
+        self.rescan();
     }
 
     pub(super) fn edit_labels(&mut self, ctx: &egui::Context) {

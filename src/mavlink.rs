@@ -1,7 +1,7 @@
-//! The small part of MAVLink needed to list and download logs.
+//! The small part of MAVLink needed to list, download and erase logs.
 //!
 //! `Request` is the complete set of messages this program can send. There is deliberately no way
-//! to write a parameter, arm, change mode or erase logs.
+//! to write a parameter, arm or change mode.
 
 /// Our system id. Not 255, which the vehicle would take for its controlling ground station and
 /// could then raise a ground-station failsafe for when we disconnect.
@@ -15,6 +15,7 @@ const MSG_LOG_REQUEST_LIST: u32 = 117;
 const MSG_LOG_ENTRY: u32 = 118;
 const MSG_LOG_REQUEST_DATA: u32 = 119;
 const MSG_LOG_DATA: u32 = 120;
+const MSG_LOG_ERASE: u32 = 121;
 const MSG_LOG_REQUEST_END: u32 = 122;
 const MSG_AUTOPILOT_VERSION: u32 = 148;
 
@@ -27,6 +28,7 @@ fn message_info(id: u32) -> Option<(u8, usize)> {
         MSG_LOG_ENTRY => (56, 14),
         MSG_LOG_REQUEST_DATA => (116, 12),
         MSG_LOG_DATA => (134, 97),
+        MSG_LOG_ERASE => (237, 2),
         MSG_LOG_REQUEST_END => (203, 2),
         MSG_AUTOPILOT_VERSION => (178, 78),
         _ => return None,
@@ -40,6 +42,9 @@ pub enum Request {
     Version,
     LogList { first: u16, last: u16 },
     LogData { id: u16, offset: u32, count: u32 },
+    /// Permanently deletes every log on the vehicle; the protocol has no way to pick some.
+    /// Sent only by `Session::erase_logs`.
+    EraseAllLogs,
     /// Ends a transfer so the vehicle resumes normal logging.
     LogEnd,
 }
@@ -72,6 +77,10 @@ impl Request {
                 p.extend(id.to_le_bytes());
                 p.extend([target.0, target.1]);
                 MSG_LOG_REQUEST_DATA
+            }
+            Request::EraseAllLogs => {
+                p.extend([target.0, target.1]);
+                MSG_LOG_ERASE
             }
             Request::LogEnd => {
                 p.extend([target.0, target.1]);
@@ -232,6 +241,7 @@ mod tests {
             (Request::Version, VERSION),
             (Request::LogList { first: 0, last: 0xFFFF }, LIST),
             (Request::LogData { id: 2, offset: 900, count: 11161600 }, DATA),
+            (Request::EraseAllLogs, ERASE),
             (Request::LogEnd, END),
         ] {
             assert_eq!(req.encode(t, 7), hex(want), "{req:?}");
