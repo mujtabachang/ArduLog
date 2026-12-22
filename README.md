@@ -22,6 +22,7 @@ failsafe. You can see the link quality drop to 12% on the chart beside the fligh
 - Replay the flight in 2D or 3D at 0.1× to 30× speed. The charts follow the replay, with or without a map.
 - Search parameters, check which values differ from their defaults and compare two flights for changes in settings, battery use and peak vibration.
 - Save a printable HTML report or export telemetry to CSV. Both omit GPS coordinates by default.
+- Clear out old logs from the library or the flight controller. ArduLog warns you about any that you have not saved.
 
 | Flight overview | Radio link at 0:38 |
 | --- | --- |
@@ -161,6 +162,7 @@ The map services have their own usage terms. Check them before you distribute a 
 - If a log has no arming records and `LOG_DISARMED` is 0, the whole log counts as armed time, marked *inferred*.
 - Downloading from a flight controller has been tested on a Mac only. On Windows and Linux the app is built, tested and
   started automatically, but not yet with a real flight controller.
+- *Erase all…* has been tested with a simulated flight controller only. Download the logs you want to keep before you use it.
 - In 3D the ground is flat at home height, so hills are not drawn.
 
 ## Development
@@ -169,6 +171,9 @@ The map services have their own usage terms. Check them before you distribute a 
 cargo test
 python3 scripts/crosscheck.py flight.bin    # compares every field with pymavlink
 ```
+
+The app icon is drawn by [`scripts/make_icon.py`](scripts/make_icon.py). Change it there, then run
+`uv run --with pillow python scripts/make_icon.py`.
 
 The banner art was generated with ChatGPT.
 
